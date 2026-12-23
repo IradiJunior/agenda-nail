@@ -480,13 +480,7 @@ function loginHtml() {
     (state.loginError ? '<div class="alert bad">' + esc(state.loginError) + "</div>" : "") +
     '<button class="btn btn-google" id="btn-google"><span class="g">G</span>Entrar com o Google</button>' +
     '<p class="note">O login abre na tela do Google e volta para cá sozinho.</p>' +
-    '<details class="config"><summary>Primeira vez configurando? (dono do programa)</summary>' +
-    "<p>Para o login voltar para esta página, libere este endereço no Supabase em " +
-    "<b>Authentication → URL Configuration</b>, como <b>Site URL</b> e em <b>Redirect URLs</b>:</p>" +
-    "<code>" + esc(redirect) + "</code>" +
-    '<button class="btn btn-soft" id="copy-redirect">Copiar endereço</button>' +
-    "<p>Também confira: provedor Google ligado com a chave secreta salva e as permissões das tabelas liberadas.</p>" +
-    "</details></section>";
+    "</section>";
 }
 function bindLogin() {
   $("#btn-google").onclick = signInWithGoogle;
