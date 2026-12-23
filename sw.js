@@ -1,5 +1,5 @@
 /* Cache só dos arquivos do programa (nunca dados da designer). */
-const CACHE = "agenda-leve-v4";
+const CACHE = "agenda-leve-v5";
 const FILES = ["./", "index.html", "styles.css", "ics.js", "app.js", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
