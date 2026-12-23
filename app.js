@@ -9,10 +9,6 @@ const SUPABASE_URL = "https://gwynrmkoscndlnyhyryb.supabase.co";
 const SUPABASE_KEY = "sb_publishable_xc7juckXWpQhHIM4jPYciA_XT19m0Zd";
 const SESSION_KEY = "agenda-nail-session";
 const DISMISS_KEY = "agenda-nail-encaixe-dispensados";
-/* Só para mostrar/esconder o Painel do dono na tela. A proteção de verdade
-   é o RLS no banco (suporte-e-painel.sql): sem a policy do dono, a API
-   não entrega linha nenhuma de outra designer, mesmo chamando direto. */
-const OWNER_EMAIL = "junior.vixx@gmail.com";
 
 const state = {
   session: null, user: null, designer: null, config: null,
@@ -55,7 +51,7 @@ function friendlyError(err) {
   if (/missing OAuth secret|Unsupported provider/i.test(m))
     return "O login com o Google ainda não está completo no servidor: falta salvar a chave secreta do Google no Supabase (Authentication → Sign In / Providers → Google → Client Secret → Save). Avise o dono do programa.";
   if (/suporte_mensagens|PGRST205|42P01|relation .* does not exist|Could not find the table/i.test(m))
-    return "O suporte ainda não foi ativado no servidor. O dono do programa precisa rodar uma vez o arquivo suporte-e-painel.sql no SQL Editor do Supabase. O resto do programa continua normal.";
+    return "O suporte ainda não foi ativado no servidor. Tente de novo mais tarde. O resto do programa continua normal.";
   if (/permission denied|42501/i.test(m))
     return "O banco ainda não liberou as tabelas para o programa. O dono precisa rodar uma vez o arquivo permissoes-api.sql no SQL Editor do Supabase.";
   if (/23P01|exclusion|overlap|sobrepos/i.test(m))
@@ -1374,12 +1370,6 @@ function maisHtml() {
     '<div class="card"><p class="small">Achou um problema, tem uma dúvida ou uma ideia ' +
     "para melhorar o programa? Conte aqui, que a gente lê e responde pelo andamento.</p>" +
     '<div class="row"><button class="btn btn-primary" id="open-support">Suporte e sugestões</button></div></div>' +
-    (isOwner() ?
-      '<h2 class="sec">Painel do dono</h2>' +
-      '<div class="card"><p class="small">Números do negócio e mensagens de suporte. ' +
-      "Sem agenda nem clientes de nenhuma designer.</p>" +
-      '<div class="row"><button class="btn btn-soft" id="open-owner">Painel do dono' +
-      '<span class="badge-new" id="owner-new-badge" hidden></span></button></div></div>' : "") +
     '<h2 class="sec">Sua conta</h2>' +
     '<div class="card"><div class="kv"><span>Nome</span><b>' + esc((state.designer && state.designer.nome) || "—") + "</b></div>" +
     '<div class="kv"><span>E-mail</span><b>' + esc(state.user.email || "—") + "</b></div>" +
@@ -1419,18 +1409,9 @@ function bindMais() {
   const del = $("#delete-examples"); if (del) del.onclick = deleteExamples;
   const out = $("#sign-out"); if (out) out.onclick = signOut;
   const sup = $("#open-support"); if (sup) sup.onclick = openSupport;
-  const own = $("#open-owner");
-  if (own) { own.onclick = openOwnerPanel; loadOwnerBadge(); }
 }
-/* ---------- suporte e sugestões / painel do dono ----------
-   A designer grava em suporte_mensagens e vê só as próprias mensagens.
-   O dono vê números agregados de designers (cadastro/plano) e as
-   mensagens de suporte. Nenhuma tela daqui lê clientes, agendamentos
-   ou atendimentos de outra designer; o RLS nem permitiria. */
-function isOwner() {
-  return !!state.user &&
-    String(state.user.email || "").trim().toLowerCase() === OWNER_EMAIL;
-}
+/* ---------- suporte e sugestões ----------
+   A designer grava em suporte_mensagens e vê só as próprias mensagens. */
 const SUPPORT_TYPES = { problema: "Problema", sugestao: "Sugestão", duvida: "Dúvida" };
 const SUPPORT_STATUS = { nova: "Nova", lida: "Lida", resolvida: "Resolvida" };
 function supportStatusChip(status) {
@@ -1502,98 +1483,6 @@ async function openSupport() {
   };
   drawMine();
 }
-async function loadOwnerBadge() {
-  const badge = $("#owner-new-badge");
-  if (!badge || !isOwner()) return;
-  try {
-    const rows = await api("suporte_mensagens?status=eq.nova&select=id&limit=1000");
-    if (rows.length) {
-      badge.hidden = false;
-      badge.textContent = rows.length + (rows.length === 1 ? " nova" : " novas");
-    }
-  } catch (e) { badge.hidden = true; /* tabela ainda não criada: sem contador */ }
-}
-async function openOwnerPanel() {
-  if (!isOwner()) return;
-  openModal("<h2>Painel do dono</h2>" +
-    '<p class="sub">Números do negócio, sem agenda nem clientes de ninguém.</p>' +
-    '<div id="owner-body"><p class="small">Carregando...</p></div>');
-  await drawOwnerPanel();
-}
-async function drawOwnerPanel() {
-  const box = $("#owner-body");
-  if (!box) return;
-  let designers, mensagens;
-  try {
-    [designers, mensagens] = await Promise.all([
-      api("designers?select=id,nome,email,plano,created_at,updated_at,deleted_at&order=created_at.desc&limit=5000"),
-      api("suporte_mensagens?order=created_at.desc&limit=500&select=*"),
-    ]);
-  } catch (e) {
-    box.innerHTML = '<div class="alert bad">' + esc(friendlyError(e)) + "</div>" +
-      '<p class="small">Se o suporte ainda não foi ativado, rode o arquivo ' +
-      "<b>suporte-e-painel.sql</b> no SQL Editor do Supabase e abra o painel de novo.</p>";
-    return;
-  }
-  const ativas = designers.filter((d) => !d.deleted_at);
-  const agora = new Date();
-  const novasDesde = (dias) => ativas.filter((d) =>
-    new Date(d.created_at) >= addDays(startOfDay(agora), -(dias - 1))).length;
-  const basico = ativas.filter((d) => d.plano !== "full").length;
-  const full = ativas.filter((d) => d.plano === "full").length;
-  const novas = mensagens.filter((m) => m.status === "nova").length;
-  const porId = {};
-  designers.forEach((d) => { porId[d.id] = d; });
-  const stat = (valor, rotulo) =>
-    '<div class="stat"><b>' + valor + "</b><span>" + rotulo + "</span></div>";
-  box.innerHTML =
-    '<div class="stats">' +
-    stat(ativas.length, "designers cadastradas") +
-    stat(novas, "mensagens novas") +
-    stat(novasDesde(1), "cadastros hoje") +
-    stat(novasDesde(7), "cadastros em 7 dias") +
-    stat(novasDesde(30), "cadastros em 30 dias") +
-    stat(basico + " / " + full, "Básico / Full") +
-    "</div>" +
-    '<div class="card mt"><div class="kv"><span>Plano Básico (R$ 19,90)</span><b>' + basico + "</b></div>" +
-    '<div class="kv"><span>Plano Full (R$ 39,90)</span><b>' + full + "</b></div>" +
-    '<div class="kv"><span>Uso recente</span><b>ainda não medido</b></div>' +
-    '<p class="small mt">Pagamento ainda não ligado: o plano mostra a escolha da designer, ' +
-    "não uma compra confirmada. Como o programa é por link, não existe download: " +
-    "cadastro é a métrica principal. Uso recente ainda não é medido porque não há " +
-    "registro confiável de último acesso; quando houver, aparece aqui sem inventar número.</p></div>" +
-    '<h3 class="sec">Suporte e sugestões' + (novas ? " (" + novas + " novas)" : "") + "</h3>" +
-    (mensagens.length ? mensagens.map((m) => {
-      const d = porId[m.designer_id] || {};
-      const who = '<p class="small">' + esc(d.nome || "Designer") +
-        (d.email ? " · " + esc(d.email) : "") + "</p>";
-      const actions =
-        (m.status === "nova"
-          ? '<button class="btn btn-soft" data-sup-status="lida" data-sup-id="' + esc(m.id) + '">Marcar como lida</button>' : "") +
-        (m.status !== "resolvida"
-          ? '<button class="btn btn-primary" data-sup-status="resolvida" data-sup-id="' + esc(m.id) + '">Resolver</button>' : "");
-      return supportItemHtml(m, who) +
-        (actions ? '<div class="row support-actions">' + actions + "</div>" : "");
-    }).join("") : '<p class="small">Nenhuma mensagem ainda.</p>');
-  box.querySelectorAll("[data-sup-status]").forEach((b) => {
-    b.onclick = async () => {
-      b.disabled = true;
-      try {
-        const updated = await api("suporte_mensagens?id=eq." + q(b.dataset.supId), {
-          method: "PATCH", body: { status: b.dataset.supStatus },
-        });
-        if (!updated.length) throw new Error("Não consegui atualizar. Atualize e tente de novo.");
-        toast(b.dataset.supStatus === "resolvida" ? "Mensagem resolvida." : "Mensagem marcada como lida.");
-        await drawOwnerPanel();
-        loadOwnerBadge();
-      } catch (e) {
-        toast(friendlyError(e));
-        b.disabled = false;
-      }
-    };
-  });
-}
-
 function exportCsv() {
   const rows = [["nome", "whatsapp", "tecnica", "retorno_dias", "ultima_visita"]];
   state.clientes.forEach((c) => {
