@@ -1,0 +1,1495 @@
+"use strict";
+/* Sua agenda, leve — programa da nail designer (versão hospedável).
+   Banco e login: Supabase (REST + Auth direto do navegador).
+   Só a chave pública (publishable) fica aqui; ela é feita para o navegador.
+   A segurança dos dados é o RLS: cada designer só alcança as próprias linhas.
+   Exclusão é sempre soft delete (deleted_at). Nada aqui toca a Google Agenda. */
+
+const SUPABASE_URL = "https://gwynrmkoscndlnyhyryb.supabase.co";
+const SUPABASE_KEY = "sb_publishable_xc7juckXWpQhHIM4jPYciA_XT19m0Zd";
+const SESSION_KEY = "agenda-nail-session";
+const DISMISS_KEY = "agenda-nail-encaixe-dispensados";
+
+const state = {
+  session: null, user: null, designer: null, config: null,
+  clientes: [], agendamentos: [], atendimentos: [], recusas: [],
+  view: "hoje", day: startOfDay(new Date()), search: "",
+  loading: true, error: "", loginError: "", busy: false,
+};
+
+/* ---------------- utilidades ---------------- */
+function $(sel, root) { return (root || document).querySelector(sel); }
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
+function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+function sameDay(a, b) { return startOfDay(a).getTime() === startOfDay(b).getTime(); }
+function pad(n) { return String(n).padStart(2, "0"); }
+function fmtTime(d) { const x = new Date(d); return pad(x.getHours()) + ":" + pad(x.getMinutes()); }
+function fmtDate(d) {
+  return new Date(d).toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "short" });
+}
+function fmtDateLong(d) {
+  return new Date(d).toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" });
+}
+function fmtMoney(v) {
+  return Number(v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+function firstName(nome) { return String(nome || "").trim().split(/\s+/)[0] || ""; }
+function daysBetween(a, b) { return Math.round((startOfDay(b) - startOfDay(a)) / 86400000); }
+function toast(msg) {
+  const t = document.createElement("div");
+  t.className = "toast"; t.textContent = msg;
+  $("#toast-root").appendChild(t);
+  setTimeout(() => t.remove(), 4200);
+}
+function friendlyError(err) {
+  const m = String((err && err.message) || err || "");
+  if (/missing OAuth secret|Unsupported provider/i.test(m))
+    return "O login com o Google ainda não está completo no servidor: falta salvar a chave secreta do Google no Supabase (Authentication → Sign In / Providers → Google → Client Secret → Save). Avise o dono do programa.";
+  if (/permission denied|42501/i.test(m))
+    return "O banco ainda não liberou as tabelas para o programa. O dono precisa rodar uma vez o arquivo permissoes-api.sql no SQL Editor do Supabase.";
+  if (/23P01|exclusion|overlap|sobrepos/i.test(m))
+    return "Esse horário bate com outro atendimento já marcado. Escolha outro horário.";
+  if (/23503|foreign key/i.test(m))
+    return "Não consegui salvar porque algum dado ligado não foi encontrado. Atualize a tela e tente de novo.";
+  if (/JWT|token|401|403/i.test(m))
+    return "Sua sessão expirou. Entre de novo com o Google.";
+  if (/Failed to fetch|NetworkError/i.test(m))
+    return "Sem conexão com o servidor agora. Confira a internet e tente de novo.";
+  return m || "Algo não deu certo. Tente de novo.";
+}
+
+/* ---------------- sessão / Auth ---------------- */
+function saveSession(s) {
+  state.session = s;
+  if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+  else localStorage.removeItem(SESSION_KEY);
+}
+function loadSession() {
+  try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); }
+  catch (e) { return null; }
+}
+function captureAuthRedirect() {
+  if (!location.hash || location.hash.length < 2) return false;
+  const p = new URLSearchParams(location.hash.slice(1));
+  const access = p.get("access_token");
+  const errDesc = p.get("error_description") || p.get("error");
+  if (access) {
+    saveSession({
+      access_token: access,
+      refresh_token: p.get("refresh_token") || "",
+      expires_at: Date.now() + Number(p.get("expires_in") || 3600) * 1000,
+    });
+    history.replaceState(null, "", location.pathname + location.search);
+    return true;
+  }
+  if (errDesc) {
+    state.loginError = friendlyError(new Error(decodeURIComponent(errDesc.replace(/\+/g, " "))));
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+  return false;
+}
+async function refreshSession() {
+  const s = state.session;
+  if (!s || !s.refresh_token) return false;
+  try {
+    const r = await fetch(SUPABASE_URL + "/auth/v1/token?grant_type=refresh_token", {
+      method: "POST",
+      headers: { apikey: SUPABASE_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: s.refresh_token }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.access_token) return false;
+    saveSession({
+      access_token: data.access_token,
+      refresh_token: data.refresh_token || s.refresh_token,
+      expires_at: Date.now() + Number(data.expires_in || 3600) * 1000,
+    });
+    return true;
+  } catch (e) { return false; }
+}
+async function ensureFreshSession() {
+  if (!state.session) return false;
+  if (state.session.expires_at && state.session.expires_at - Date.now() > 60000) return true;
+  return refreshSession();
+}
+function signInWithGoogle() {
+  const redirectTo = location.origin + location.pathname;
+  const url = SUPABASE_URL + "/auth/v1/authorize?provider=google&redirect_to=" +
+    encodeURIComponent(redirectTo);
+  location.href = url;
+}
+async function signOut() {
+  try {
+    if (state.session) {
+      await fetch(SUPABASE_URL + "/auth/v1/logout", {
+        method: "POST",
+        headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + state.session.access_token },
+      });
+    }
+  } catch (e) { /* sair localmente mesmo sem rede */ }
+  saveSession(null);
+  state.user = null; state.designer = null; state.config = null;
+  state.clientes = []; state.agendamentos = []; state.atendimentos = []; state.recusas = [];
+  render();
+}
+async function fetchUser() {
+  const r = await fetch(SUPABASE_URL + "/auth/v1/user", {
+    headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + state.session.access_token },
+  });
+  if (!r.ok) throw new Error("JWT inválido");
+  return r.json();
+}
+
+/* ---------------- REST (PostgREST) ---------------- */
+async function api(path, opts) {
+  opts = opts || {};
+  if (!(await ensureFreshSession())) throw new Error("JWT expirado");
+  const r = await fetch(SUPABASE_URL + "/rest/v1/" + path, {
+    method: opts.method || "GET",
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: "Bearer " + state.session.access_token,
+      "Content-Type": "application/json",
+      Prefer: "return=representation",
+    },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+  if (!r.ok) {
+    const msg = (data && (data.message || data.hint || data.code)) || ("HTTP " + r.status);
+    throw new Error(msg + (data && data.code ? " (" + data.code + ")" : ""));
+  }
+  return data;
+}
+const q = encodeURIComponent;
+
+async function loadAll() {
+  const uid = state.user.id;
+  const [designers, configs, clientes, agendamentos, atendimentos, recusas] = await Promise.all([
+    api("designers?id=eq." + q(uid) + "&select=*"),
+    api("configuracoes?designer_id=eq." + q(uid) + "&select=*"),
+    api("clientes?designer_id=eq." + q(uid) + "&deleted_at=is.null&order=nome.asc&select=*"),
+    api("agendamentos?designer_id=eq." + q(uid) + "&deleted_at=is.null&order=inicio.asc&limit=2000&select=*"),
+    api("atendimentos?designer_id=eq." + q(uid) + "&deleted_at=is.null&order=iniciado_em.desc&limit=2000&select=*"),
+    api("encaixe_recusas?designer_id=eq." + q(uid) + "&deleted_at=is.null&order=created_at.desc&limit=500&select=*"),
+  ]);
+  state.designer = designers[0] || null;
+  state.config = configs[0] || null;
+  if (!state.designer) {
+    const created = await api("designers", {
+      method: "POST",
+      body: {
+        id: uid,
+        nome: (state.user.user_metadata && state.user.user_metadata.full_name) || "",
+        email: state.user.email || "",
+      },
+    });
+    state.designer = created[0];
+  }
+  if (!state.config) {
+    const created = await api("configuracoes", { method: "POST", body: { designer_id: uid } });
+    state.config = created[0];
+  }
+  state.clientes = clientes;
+  state.agendamentos = agendamentos;
+  state.atendimentos = atendimentos;
+  state.recusas = recusas;
+}
+async function reload() {
+  try { await loadAll(); state.error = ""; }
+  catch (e) { state.error = friendlyError(e); }
+  render();
+}
+
+/* ---------------- consultas locais ---------------- */
+function clienteById(id) { return state.clientes.find((c) => c.id === id) || null; }
+function apptsOfDay(day) {
+  return state.agendamentos
+    .filter((a) => sameDay(a.inicio, day))
+    .sort((a, b) => new Date(a.inicio) - new Date(b.inicio));
+}
+function activeAppts() {
+  return state.agendamentos.filter((a) => ["agendado", "confirmado"].includes(a.status));
+}
+function futureApptOf(clienteId) {
+  const now = Date.now();
+  return activeAppts()
+    .filter((a) => a.cliente_id === clienteId && new Date(a.inicio).getTime() > now)
+    .sort((a, b) => new Date(a.inicio) - new Date(b.inicio))[0] || null;
+}
+function lastVisit(cliente) {
+  if (cliente.ultima_visita_em) return new Date(cliente.ultima_visita_em);
+  const done = state.atendimentos.find((t) => t.cliente_id === cliente.id && t.finalizado_em);
+  return done ? new Date(done.finalizado_em) : null;
+}
+function openAtendimento(agendamentoId) {
+  return state.atendimentos.find(
+    (t) => t.agendamento_id === agendamentoId && !t.finalizado_em) || null;
+}
+function durationOf(cliente) {
+  return (cliente && cliente.duracao_media_min) || 120;
+}
+function workWindow(day) {
+  const cfg = state.config || {};
+  const [hi, mi] = String(cfg.horario_inicio || "08:00").split(":").map(Number);
+  const [hf, mf] = String(cfg.horario_fim || "19:00").split(":").map(Number);
+  const start = new Date(day); start.setHours(hi, mi || 0, 0, 0);
+  const end = new Date(day); end.setHours(hf, mf || 0, 0, 0);
+  return { start, end };
+}
+function isWorkDay(day) {
+  const dias = (state.config && state.config.dias_trabalho) || [1, 2, 3, 4, 5, 6];
+  return dias.includes(day.getDay());
+}
+/* Horários livres reais de um dia para uma duração (min), respeitando
+   atendimentos ativos e o respiro entre eles. Passo de 30 min. */
+function freeTimes(day, durMin, ignoreApptId) {
+  const { start, end } = workWindow(day);
+  const respiro = (state.config && state.config.respiro_min) || 10;
+  const busy = activeAppts()
+    .filter((a) => sameDay(a.inicio, day) && a.id !== ignoreApptId)
+    .map((a) => [new Date(a.inicio).getTime(), new Date(a.fim).getTime()]);
+  const out = [];
+  const now = Date.now();
+  for (let t = start.getTime(); t + durMin * 60000 <= end.getTime(); t += 30 * 60000) {
+    if (sameDay(day, new Date()) && t < now) continue;
+    const fim = t + durMin * 60000;
+    const clash = busy.some(([bi, bf]) => t < bf + respiro * 60000 && fim + respiro * 60000 > bi);
+    if (!clash) out.push(new Date(t));
+  }
+  return out;
+}
+function slotFits(inicio, fim, ignoreApptId) {
+  return !activeAppts().some((a) =>
+    a.id !== ignoreApptId &&
+    new Date(a.inicio) < fim && inicio < new Date(a.fim));
+}
+
+/* ---------------- mensagens prontas (editáveis, com emoji) ---------------- */
+function msgRetorno7(cliente, appt) {
+  return "Oi, " + firstName(cliente.nome) + "! 💅 Semana que vem já é sua manutenção, " +
+    fmtDate(appt.inicio) + " às " + fmtTime(appt.inicio) +
+    ". Quer que eu deixe esse horário reservado pra você? 🌸";
+}
+function msgConfirmacao1(cliente, appt) {
+  return "Oi, " + firstName(cliente.nome) + "! 💅 Passando pra confirmar seu horário " +
+    (sameDay(appt.inicio, addDays(new Date(), 1)) ? "amanhã" : fmtDate(appt.inicio)) +
+    " às " + fmtTime(appt.inicio) + ". Te espero! 🌸";
+}
+function msgRetornoMarcado(cliente, appt) {
+  return "Oi, " + firstName(cliente.nome) + "! 💅 Sua manutenção ficou marcada para " +
+    fmtDate(appt.inicio) + " às " + fmtTime(appt.inicio) +
+    ". Qualquer coisa me avisa por aqui. Até lá! 🌸";
+}
+function msgAniversario(cliente) {
+  return "Oi, " + firstName(cliente.nome) + "! 🎂 Hoje é seu dia e eu não podia deixar passar em branco. " +
+    "Feliz aniversário! Que seu novo ano seja tão lindo quanto você merece. " +
+    "Obrigada por confiar suas unhas a mim 💅🌸";
+}
+function msgAnoCliente(cliente, anos) {
+  return "Oi, " + firstName(cliente.nome) + "! 💅 Hoje faz " +
+    (anos === 1 ? "um ano" : anos + " anos") +
+    " que você faz as unhas comigo, sabia? Queria te agradecer pela confiança de todo esse tempo. " +
+    "Cliente assim a gente guarda no coração 🌸";
+}
+function msgSumida(cliente, dias) {
+  if (dias >= 60)
+    return "Oi, " + firstName(cliente.nome) + "! 💅 Senti sua falta por aqui. " +
+      "Faz um tempinho que a gente não se vê e suas unhas merecem esse cuidado. " +
+      "Quer que eu veja um horário bom pra você essa semana? 🌸";
+  return "Oi, " + firstName(cliente.nome) + "! 💅 Já deu o tempo da sua manutenção e lembrei de você. " +
+    "Quer que eu deixe um horário reservado essa semana? 🌸";
+}
+function msgEncaixe(cliente, inicio, motivo) {
+  return "Oi, " + firstName(cliente.nome) + "! 💅 Abriu um horário " + fmtDate(inicio) +
+    " às " + fmtTime(inicio) + " e pensei em você primeiro" +
+    (motivo ? ", " + motivo : "") + ". Quer aproveitar? 🌸";
+}
+function msgReparo(cliente, naGarantia, preco, inicio) {
+  const quando = inicio ? " Consigo te encaixar " + fmtDate(inicio) + " às " + fmtTime(inicio) + "." : "";
+  if (naGarantia)
+    return "Oi, " + firstName(cliente.nome) + "! 💅 Que pena que quebrou. " +
+      "Você ainda está na garantia, então o reparo não tem custo." + quando + " Pode ser? 🌸";
+  return "Oi, " + firstName(cliente.nome) + "! 💅 Que pena que quebrou. " +
+    "Como já passou da garantia, o reparo fica " + fmtMoney(preco) + "." + quando + " Pode ser? 🌸";
+}
+function msgRemarcar(cliente, opcoes) {
+  const lista = opcoes.map((d) => fmtDate(d) + " às " + fmtTime(d)).join(", ");
+  return "Oi, " + firstName(cliente.nome) + "! 💅 Sem problema remarcar. " +
+    "Consigo te atender: " + lista + ". Qual fica melhor pra você? 🌸";
+}
+
+/* ---------------- modal / toast de ação ---------------- */
+function openModal(html) {
+  $("#modal-root").innerHTML =
+    '<div class="modal-back" id="modal-back"><div class="modal" role="dialog" aria-modal="true">' +
+    '<button class="close" id="modal-close" aria-label="Fechar">✕</button>' + html + "</div></div>";
+  $("#modal-close").onclick = closeModal;
+  $("#modal-back").addEventListener("click", (e) => { if (e.target.id === "modal-back") closeModal(); });
+}
+function closeModal() { $("#modal-root").innerHTML = ""; }
+async function act(fn, okMsg) {
+  if (state.busy) return;
+  state.busy = true;
+  try {
+    await fn();
+    if (okMsg) toast(okMsg);
+    await reload();
+  } catch (e) {
+    toast(friendlyError(e));
+  } finally { state.busy = false; }
+}
+/* Mensagem pronta e editável. Envio é SIMULADO: registra, não envia de verdade. */
+function openMessage(title, cliente, text, onRegistered, extraButtonsHtml) {
+  openModal(
+    "<h2>" + esc(title) + "</h2>" +
+    '<p class="sub">Mensagem pronta e editável para ' + esc(cliente.nome) +
+    ". Confira, edite se quiser e registre o envio.</p>" +
+    '<textarea class="f" id="msg-text">' + esc(text) + "</textarea>" +
+    '<div class="row"><button class="btn btn-soft" id="msg-copy">Copiar mensagem</button></div>' +
+    '<div class="row"><button class="btn btn-primary" id="msg-send">Registrar envio no WhatsApp</button></div>' +
+    (extraButtonsHtml || "") +
+    '<p class="small mt">Nesta versão o envio é simulado: fica registrado aqui, nada é enviado de verdade ainda.</p>'
+  );
+  $("#msg-copy").onclick = async () => {
+    try { await navigator.clipboard.writeText($("#msg-text").value); toast("Mensagem copiada."); }
+    catch (e) { toast("Não consegui copiar. Selecione o texto e copie manualmente."); }
+  };
+  $("#msg-send").onclick = () => act(async () => {
+    if (onRegistered) await onRegistered($("#msg-text").value);
+    closeModal();
+  }, "Envio registrado (simulado).");
+}
+
+/* ---------------- encaixe inteligente ---------------- */
+function dismissedSlots() {
+  try { return JSON.parse(localStorage.getItem(DISMISS_KEY) || "[]"); } catch (e) { return []; }
+}
+function dismissSlot(id) {
+  const list = dismissedSlots(); list.push(id);
+  localStorage.setItem(DISMISS_KEY, JSON.stringify(list.slice(-100)));
+}
+function usualPattern(clienteId) {
+  const past = state.agendamentos.filter((a) =>
+    a.cliente_id === clienteId && ["finalizado", "agendado", "confirmado"].includes(a.status));
+  if (!past.length) return null;
+  const byDay = {};
+  past.forEach((a) => {
+    const d = new Date(a.inicio).getDay();
+    byDay[d] = (byDay[d] || 0) + 1;
+  });
+  const bestDay = Number(Object.entries(byDay).sort((a, b) => b[1] - a[1])[0][0]);
+  return { day: bestDay };
+}
+function encaixeCandidates(vago) {
+  const inicio = new Date(vago.inicio), fim = new Date(vago.fim);
+  const gapMin = Math.round((fim - inicio) / 60000);
+  const refusedHere = new Set(state.recusas
+    .filter((r) => r.agendamento_vago_id === vago.id).map((r) => r.cliente_id));
+  const refusalCount = {};
+  state.recusas.forEach((r) => { refusalCount[r.cliente_id] = (refusalCount[r.cliente_id] || 0) + 1; });
+  return state.clientes
+    .filter((c) => c.id !== vago.cliente_id && !refusedHere.has(c.id))
+    .filter((c) => durationOf(c) <= gapMin)
+    .map((c) => {
+      let score = 0; const motivos = [];
+      const pattern = usualPattern(c.id);
+      if (pattern && pattern.day === inicio.getDay()) {
+        score += 40; motivos.push("é o dia que você costuma vir");
+      }
+      const lv = lastVisit(c);
+      if (lv) {
+        const due = addDays(lv, c.retorno_intervalo_dias || 21);
+        const diff = daysBetween(inicio, due);
+        if (diff >= -7 && diff <= 10) { score += 35; motivos.push("sua manutenção já está chegando"); }
+        else if (diff < -7) { score += 20; motivos.push("sua manutenção já venceu"); }
+      }
+      const future = futureApptOf(c.id);
+      if (future && pattern && new Date(future.inicio).getDay() !== pattern.day &&
+          inicio.getDay() === pattern.day) {
+        score += 30; motivos.push("você volta para o seu dia de costume");
+      }
+      if (!future) score += 10;
+      score -= (refusalCount[c.id] || 0) * 8;
+      return { cliente: c, score, motivo: motivos[0] || "", future };
+    })
+    .sort((a, b) => b.score - a.score);
+}
+function openSlots() {
+  const dismissed = new Set(dismissedSlots());
+  const now = Date.now();
+  return state.agendamentos.filter((a) =>
+    ["desmarcou", "faltou"].includes(a.status) &&
+    new Date(a.fim).getTime() > now && !dismissed.has(a.id))
+    .sort((a, b) => new Date(a.inicio) - new Date(b.inicio));
+}
+
+/* ---------------- telas ---------------- */
+function render() {
+  const root = $("#app");
+  if (state.loading) {
+    root.innerHTML = '<div class="boot"><div class="boot-flower">✿</div><p>Carregando sua agenda…</p></div>';
+    return;
+  }
+  if (!state.user) { root.innerHTML = loginHtml(); bindLogin(); return; }
+  const views = { hoje: hojeHtml, agenda: agendaHtml, clientes: clientesHtml, resumo: resumoHtml, mais: maisHtml };
+  root.innerHTML =
+    '<header class="top"><div><h1>' + viewTitle() + "</h1>" +
+    '<div class="small">' + esc(fmtDateLong(state.day)) + "</div></div>" +
+    '<div class="who">' + esc((state.designer && state.designer.nome) || "") + "<br>" +
+    esc(state.user.email || "") + "</div></header>" +
+    (state.error ? '<div class="alert bad">' + esc(state.error) +
+      '<div class="row"><button class="btn btn-soft" id="retry">Tentar de novo</button></div></div>' : "") +
+    (views[state.view] || hojeHtml)() +
+    tabsHtml();
+  bindShell();
+  const binders = { hoje: bindHoje, agenda: bindAgenda, clientes: bindClientes, resumo: bindResumo, mais: bindMais };
+  (binders[state.view] || bindHoje)();
+  const retry = $("#retry");
+  if (retry) retry.onclick = reload;
+}
+function viewTitle() {
+  return { hoje: "Hoje", agenda: "Agenda", clientes: "Clientes", resumo: "Resumo", mais: "Mais" }[state.view] || "Hoje";
+}
+function tabsHtml() {
+  const tabs = [
+    ["hoje", "✿", "Hoje"], ["agenda", "▦", "Agenda"], ["clientes", "♡", "Clientes"],
+    ["resumo", "☰", "Resumo"], ["mais", "···", "Mais"],
+  ];
+  return '<nav class="tabs">' + tabs.map(([v, ic, label]) =>
+    '<button data-view="' + v + '" class="' + (state.view === v ? "on" : "") + '">' +
+    '<span class="ic">' + ic + "</span>" + label + "</button>").join("") + "</nav>";
+}
+function bindShell() {
+  document.querySelectorAll("nav.tabs button").forEach((b) => {
+    b.onclick = () => { state.view = b.dataset.view; render(); window.scrollTo(0, 0); };
+  });
+}
+function loginHtml() {
+  const redirect = location.origin + location.pathname;
+  return '<section class="login">' +
+    '<div class="flower">✿</div><h1>Sua agenda, leve.</h1>' +
+    '<p class="sub">Entre com o Google e veja só a sua agenda: suas clientes, seus horários e seus retornos. Sem senha nova para decorar.</p>' +
+    (state.loginError ? '<div class="alert bad">' + esc(state.loginError) + "</div>" : "") +
+    '<button class="btn btn-google" id="btn-google"><span class="g">G</span>Entrar com o Google</button>' +
+    '<p class="note">O login abre na tela do Google e volta para cá sozinho.</p>' +
+    '<details class="config"><summary>Primeira vez configurando? (dono do programa)</summary>' +
+    "<p>Para o login voltar para esta página, libere este endereço no Supabase em " +
+    "<b>Authentication → URL Configuration</b>, como <b>Site URL</b> e em <b>Redirect URLs</b>:</p>" +
+    "<code>" + esc(redirect) + "</code>" +
+    '<button class="btn btn-soft" id="copy-redirect">Copiar endereço</button>' +
+    "<p>Também confira: provedor Google ligado com a chave secreta salva e as permissões das tabelas liberadas.</p>" +
+    "</details></section>";
+}
+function bindLogin() {
+  $("#btn-google").onclick = signInWithGoogle;
+  const copy = $("#copy-redirect");
+  if (copy) copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(location.origin + location.pathname);
+      toast("Endereço copiado.");
+    } catch (e) { toast("Não consegui copiar automaticamente."); }
+  };
+}
+
+/* ---------- Hoje ---------- */
+function alertsHtml() {
+  const today = startOfDay(new Date());
+  let html = "";
+  // Encaixes de horários vagos
+  openSlots().slice(0, 3).forEach((vago) => {
+    const cand = encaixeCandidates(vago)[0];
+    const quem = clienteById(vago.cliente_id);
+    html += '<div class="card"><h3>Horário vago ' + esc(fmtDate(vago.inicio)) +
+      " às " + esc(fmtTime(vago.inicio)) + "</h3>" +
+      '<div class="meta">' + esc(quem ? quem.nome : "Cliente") + " " +
+      (vago.status === "faltou" ? "faltou" : "desmarcou") + ".</div>";
+    if (cand) {
+      html += '<p class="reason"><b>' + esc(cand.cliente.nome) + "</b> pode ocupar" +
+        (cand.motivo ? " — " + esc(cand.motivo) : "") +
+        ". A mensagem já está pronta.</p>" +
+        '<div class="row">' +
+        '<button class="btn btn-primary" data-encaixe-enviar="' + vago.id + '">Enviar</button>' +
+        '<button class="btn btn-soft" data-encaixe-proximo="' + vago.id + '">Próximo</button>' +
+        '<button class="btn btn-ghost" data-encaixe-agora-nao="' + vago.id + '">Agora não</button></div>';
+    } else {
+      html += '<p class="reason">Nenhuma cliente cabe nesse horário agora.</p>' +
+        '<div class="row"><button class="btn btn-ghost" data-encaixe-agora-nao="' +
+        vago.id + '">Agora não</button></div>';
+    }
+    html += "</div>";
+  });
+  // Lembretes 7d / 1d
+  activeAppts().forEach((a) => {
+    const diff = daysBetween(today, a.inicio);
+    const c = clienteById(a.cliente_id);
+    if (!c) return;
+    if (diff === 7 && !a.lembrete_7d_enviado_em) {
+      html += reminderCard(a, c, "Lembrete de 1 semana", "lembrete_7d_enviado_em", msgRetorno7(c, a));
+    } else if (diff === 1 && !a.lembrete_1d_enviado_em) {
+      html += reminderCard(a, c, "Confirmar amanhã", "lembrete_1d_enviado_em", msgConfirmacao1(c, a));
+    }
+  });
+  // Aniversários e anos de cliente
+  state.clientes.forEach((c) => {
+    if (c.aniversario_dia === today.getDate() && c.aniversario_mes === today.getMonth() + 1) {
+      html += '<div class="card"><h3>🎂 Aniversário da ' + esc(c.nome) + "</h3>" +
+        '<p class="reason">Mensagem de parabéns já elaborada, pronta para enviar.</p>' +
+        '<div class="row"><button class="btn btn-primary" data-msg-aniv="' + c.id + '">Enviar parabéns</button></div></div>';
+    }
+    const first = state.atendimentos
+      .filter((t) => t.cliente_id === c.id && t.finalizado_em)
+      .sort((a, b) => new Date(a.iniciado_em) - new Date(b.iniciado_em))[0];
+    if (first) {
+      const start = new Date(first.iniciado_em);
+      const anos = today.getFullYear() - start.getFullYear();
+      if (anos >= 1 && start.getDate() === today.getDate() && start.getMonth() === today.getMonth()) {
+        html += '<div class="card"><h3>💅 ' + esc(c.nome) + " faz " +
+          (anos === 1 ? "1 ano" : anos + " anos") + " de cliente hoje</h3>" +
+          '<div class="row"><button class="btn btn-primary" data-msg-ano="' + c.id +
+          '" data-anos="' + anos + '">Enviar mensagem</button></div></div>';
+      }
+    }
+  });
+  // Sumidas 45/60
+  state.clientes.forEach((c) => {
+    const lv = lastVisit(c);
+    if (!lv || futureApptOf(c.id)) return;
+    const dias = daysBetween(lv, today);
+    if (dias >= 45) {
+      html += '<div class="card"><h3>' + esc(c.nome) + " sumiu há " + dias + " dias</h3>" +
+        '<div class="meta">Última visita em ' + esc(fmtDate(lv)) + ".</div>" +
+        '<div class="row"><button class="btn btn-primary" data-msg-sumida="' + c.id +
+        '" data-dias="' + dias + '">Chamar de volta</button></div></div>';
+    }
+  });
+  return html;
+}
+function reminderCard(a, c, title, field, text) {
+  return '<div class="card"><h3>' + esc(title) + ": " + esc(c.nome) + "</h3>" +
+    '<div class="meta">' + esc(fmtDate(a.inicio)) + " às " + esc(fmtTime(a.inicio)) +
+    (a.servico ? " · " + esc(a.servico) : "") + "</div>" +
+    '<div class="row"><button class="btn btn-primary" data-reminder="' + a.id +
+    '" data-field="' + field + '">Mensagem pronta</button></div></div>';
+}
+function apptCard(a) {
+  const c = clienteById(a.cliente_id);
+  const open = openAtendimento(a.id);
+  const statusChip = {
+    agendado: '<span class="chip salmon">Agendado</span>',
+    confirmado: '<span class="chip ok">Confirmado</span>',
+    desmarcou: '<span class="chip bad">Desmarcou</span>',
+    faltou: '<span class="chip bad">Faltou</span>',
+    finalizado: '<span class="chip ok">Finalizado</span>',
+    remarcar: '<span class="chip warn">Remarcar</span>',
+  }[a.status] || "";
+  const tipoChip = a.tipo === "retorno" ? '<span class="chip">Retorno</span>'
+    : a.tipo === "reparo" ? '<span class="chip warn">Reparo</span>' : "";
+  let actions = "";
+  if (["agendado", "confirmado"].includes(a.status)) {
+    if (open) {
+      actions = '<div class="row"><button class="btn btn-primary" data-finalizar="' + a.id +
+        '">Finalizei</button></div>' +
+        '<p class="small mt">Atendendo desde ' + esc(fmtTime(open.iniciado_em)) +
+        ' · <span class="timer" data-timer="' + esc(open.iniciado_em) + '">--:--</span></p>';
+    } else {
+      actions = '<div class="row">' +
+        '<button class="btn btn-primary" data-iniciar="' + a.id + '">Iniciar atendimento</button>' +
+        '<button class="btn btn-soft" data-finalizar-direto="' + a.id + '">Finalizei, marcar retorno</button></div>' +
+        '<div class="row">' +
+        '<button class="btn btn-soft" data-status="' + a.id + ':desmarcou">Desmarcou</button>' +
+        '<button class="btn btn-soft" data-status="' + a.id + ':faltou">Faltou</button>' +
+        '<button class="btn btn-soft" data-remarcar="' + a.id + '">Remarcar</button></div>';
+    }
+  }
+  return '<div class="card"><div class="appt">' +
+    '<div class="time"><b>' + esc(fmtTime(a.inicio)) + "</b><span>até " + esc(fmtTime(a.fim)) + "</span></div>" +
+    '<div class="body"><h3>' + esc(c ? c.nome : "Cliente") + "</h3>" +
+    '<div class="meta">' + esc(a.servico || a.tecnica || "Atendimento") +
+    (Number(a.valor) ? " · " + esc(fmtMoney(a.valor)) : "") + "</div>" +
+    "<div>" + statusChip + tipoChip + "</div>" + actions +
+    "</div></div></div>";
+}
+function hojeHtml() {
+  const list = apptsOfDay(state.day);
+  let html = dateNavHtml();
+  if (sameDay(state.day, new Date())) html += alertsHtml();
+  html += '<h2 class="sec">' + (sameDay(state.day, new Date()) ? "Atendimentos de hoje" : "Atendimentos") + "</h2>";
+  if (!state.clientes.length) {
+    html += '<div class="card empty"><div class="big">✿</div>' +
+      "<p>Sua agenda começa vazia, do seu jeito.</p>" +
+      '<div class="row"><button class="btn btn-primary" id="first-client">Cadastrar primeira cliente</button></div>' +
+      '<div class="row"><button class="btn btn-soft" id="load-examples">Carregar clientes de exemplo</button></div>' +
+      '<p class="small mt">Exemplos vêm rotulados e podem ser apagados depois.</p></div>';
+  } else if (!list.length) {
+    html += '<div class="card empty"><div class="big">✿</div><p>Nenhum atendimento neste dia.</p></div>';
+  } else {
+    html += list.map(apptCard).join("");
+  }
+  html += '<div class="row"><button class="btn btn-primary" id="new-appt">+ Agendar horário</button></div>';
+  return html;
+}
+function dateNavHtml() {
+  const isToday = sameDay(state.day, new Date());
+  return '<div class="date-nav"><button id="day-prev" aria-label="Dia anterior">‹</button>' +
+    '<div class="label">' + esc(isToday ? "Hoje" : fmtDate(state.day)) +
+    "<small>" + esc(fmtDateLong(state.day)) + "</small></div>" +
+    '<button id="day-next" aria-label="Próximo dia">›</button></div>';
+}
+function bindDateNav() {
+  const prev = $("#day-prev"), next = $("#day-next");
+  if (prev) prev.onclick = () => { state.day = addDays(state.day, -1); render(); };
+  if (next) next.onclick = () => { state.day = addDays(state.day, 1); render(); };
+}
+function bindHoje() {
+  bindDateNav(); bindApptActions(); bindAlerts();
+  const fc = $("#first-client"); if (fc) fc.onclick = () => openClientForm(null);
+  const ex = $("#load-examples"); if (ex) ex.onclick = loadExamples;
+  const na = $("#new-appt"); if (na) na.onclick = () => openApptForm(null);
+}
+function bindAlerts() {
+  document.querySelectorAll("[data-reminder]").forEach((b) => {
+    b.onclick = () => {
+      const a = state.agendamentos.find((x) => x.id === b.dataset.reminder);
+      const c = a && clienteById(a.cliente_id);
+      if (!a || !c) return;
+      const text = b.dataset.field === "lembrete_7d_enviado_em" ? msgRetorno7(c, a) : msgConfirmacao1(c, a);
+      openMessage("Lembrete pronto", c, text, async () => {
+        await api("agendamentos?id=eq." + q(a.id), {
+          method: "PATCH", body: { [b.dataset.field]: new Date().toISOString() },
+        });
+      });
+    };
+  });
+  document.querySelectorAll("[data-msg-aniv]").forEach((b) => {
+    b.onclick = () => { const c = clienteById(b.dataset.msgAniv); if (c) openMessage("Parabéns", c, msgAniversario(c)); };
+  });
+  document.querySelectorAll("[data-msg-ano]").forEach((b) => {
+    b.onclick = () => {
+      const c = clienteById(b.dataset.msgAno);
+      if (c) openMessage("Aniversário de cliente", c, msgAnoCliente(c, Number(b.dataset.anos)));
+    };
+  });
+  document.querySelectorAll("[data-msg-sumida]").forEach((b) => {
+    b.onclick = () => {
+      const c = clienteById(b.dataset.msgSumida);
+      if (c) openMessage("Chamar de volta", c, msgSumida(c, Number(b.dataset.dias)));
+    };
+  });
+  document.querySelectorAll("[data-encaixe-enviar]").forEach((b) => {
+    b.onclick = () => openEncaixe(b.dataset.encaixeEnviar);
+  });
+  document.querySelectorAll("[data-encaixe-proximo]").forEach((b) => {
+    b.onclick = () => nextCandidate(b.dataset.encaixeProximo);
+  });
+  document.querySelectorAll("[data-encaixe-agora-nao]").forEach((b) => {
+    b.onclick = () => { dismissSlot(b.dataset.encaixeAgoraNao); render(); };
+  });
+}
+function openEncaixe(vagoId) {
+  const vago = state.agendamentos.find((a) => a.id === vagoId);
+  if (!vago) return;
+  const cand = encaixeCandidates(vago)[0];
+  if (!cand) { toast("Nenhuma cliente cabe nesse horário agora."); return; }
+  const c = cand.cliente;
+  openMessage("Encaixe inteligente", c,
+    msgEncaixe(c, new Date(vago.inicio), cand.motivo), null,
+    '<div class="row"><button class="btn btn-primary" id="encaixe-aceitou">Ela aceitou — encaixar</button></div>');
+  $("#encaixe-aceitou").onclick = () => act(async () => {
+    const dur = durationOf(c);
+    const inicio = new Date(vago.inicio);
+    const fim = new Date(Math.min(new Date(vago.fim).getTime(), inicio.getTime() + dur * 60000));
+    if (!slotFits(inicio, fim, vago.id)) throw new Error("Esse horário acabou de ser ocupado.");
+    await api("agendamentos", {
+      method: "POST",
+      body: {
+        designer_id: state.user.id, cliente_id: c.id, tipo: "retorno",
+        servico: c.tecnica_padrao || "Manutenção",
+        inicio: inicio.toISOString(), fim: fim.toISOString(), status: "confirmado",
+      },
+    });
+    if (cand.future) {
+      await api("agendamentos?id=eq." + q(cand.future.id), {
+        method: "PATCH",
+        body: { status: "remarcar", deleted_at: new Date().toISOString() },
+      });
+    }
+    dismissSlot(vago.id);
+    closeModal();
+  }, c.nome + " encaixada no horário vago.");
+}
+function nextCandidate(vagoId) {
+  const vago = state.agendamentos.find((a) => a.id === vagoId);
+  if (!vago) return;
+  const cand = encaixeCandidates(vago)[0];
+  if (!cand) { dismissSlot(vagoId); render(); return; }
+  act(async () => {
+    await api("encaixe_recusas", {
+      method: "POST",
+      body: {
+        designer_id: state.user.id, cliente_id: cand.cliente.id,
+        agendamento_vago_id: vago.id, motivo: "Próximo candidato pedido pela designer",
+      },
+    });
+  });
+}
+
+/* ---------- ações do atendimento ---------- */
+function bindApptActions() {
+  document.querySelectorAll("[data-iniciar]").forEach((b) => {
+    b.onclick = () => startAppt(b.dataset.iniciar);
+  });
+  document.querySelectorAll("[data-finalizar]").forEach((b) => {
+    b.onclick = () => finishAppt(b.dataset.finalizar, false);
+  });
+  document.querySelectorAll("[data-finalizar-direto]").forEach((b) => {
+    b.onclick = () => finishAppt(b.dataset.finalizarDireto, true);
+  });
+  document.querySelectorAll("[data-status]").forEach((b) => {
+    b.onclick = () => {
+      const [id, status] = b.dataset.status.split(":");
+      act(async () => {
+        await api("agendamentos?id=eq." + q(id), { method: "PATCH", body: { status } });
+      }, status === "desmarcou" ? "Marcado como desmarcou. Veja a sugestão de encaixe." : "Marcado como falta.");
+    };
+  });
+  document.querySelectorAll("[data-remarcar]").forEach((b) => {
+    b.onclick = () => openReschedule(b.dataset.remarcar);
+  });
+  startTimers();
+}
+let timerHandle = null;
+function startTimers() {
+  if (timerHandle) clearInterval(timerHandle);
+  const tick = () => {
+    document.querySelectorAll("[data-timer]").forEach((el) => {
+      const diff = Math.max(0, Date.now() - new Date(el.dataset.timer).getTime());
+      const min = Math.floor(diff / 60000), sec = Math.floor((diff % 60000) / 1000);
+      el.textContent = pad(Math.floor(min / 60)) + ":" + pad(min % 60) + ":" + pad(sec);
+    });
+  };
+  tick();
+  timerHandle = setInterval(tick, 1000);
+}
+function startAppt(id) {
+  const a = state.agendamentos.find((x) => x.id === id);
+  if (!a) return;
+  act(async () => {
+    const now = new Date();
+    const atraso = Math.round((now - new Date(a.inicio)) / 60000);
+    await api("atendimentos", {
+      method: "POST",
+      body: {
+        designer_id: state.user.id, cliente_id: a.cliente_id, agendamento_id: a.id,
+        iniciado_em: now.toISOString(),
+        atraso_min: Math.max(-60, Math.min(240, atraso)),
+        tecnica: a.tecnica || a.servico || null, valor: a.valor || 0,
+      },
+    });
+  }, "Atendimento iniciado. Bom trabalho!");
+}
+async function finishAppt(id, direct) {
+  const a = state.agendamentos.find((x) => x.id === id);
+  if (!a) return;
+  const c = clienteById(a.cliente_id);
+  try {
+    const now = new Date();
+    let open = openAtendimento(a.id);
+    if (!open) {
+      const atraso = Math.round((new Date(a.inicio) - new Date(a.inicio)) / 60000);
+      const created = await api("atendimentos", {
+        method: "POST",
+        body: {
+          designer_id: state.user.id, cliente_id: a.cliente_id, agendamento_id: a.id,
+          iniciado_em: a.inicio, atraso_min: atraso,
+          tecnica: a.tecnica || a.servico || null, valor: a.valor || 0,
+        },
+      });
+      open = created[0];
+    }
+    const dur = Math.max(1, Math.round((now - new Date(open.iniciado_em)) / 60000));
+    await api("atendimentos?id=eq." + q(open.id), {
+      method: "PATCH",
+      body: { finalizado_em: now.toISOString(), duracao_real_min: Math.min(720, dur) },
+    });
+    await api("agendamentos?id=eq." + q(a.id), { method: "PATCH", body: { status: "finalizado" } });
+    if (c) {
+      const mine = state.atendimentos.filter((t) => t.cliente_id === c.id && t.duracao_real_min);
+      const durs = mine.map((t) => t.duracao_real_min).concat(dur);
+      const atrasos = mine.map((t) => t.atraso_min || 0).concat(open.atraso_min || 0);
+      await api("clientes?id=eq." + q(c.id), {
+        method: "PATCH",
+        body: {
+          ultima_visita_em: now.toISOString(),
+          duracao_media_min: Math.round(durs.reduce((s, v) => s + v, 0) / durs.length),
+          atraso_medio_min: Math.round(atrasos.reduce((s, v) => s + v, 0) / atrasos.length),
+        },
+      });
+    }
+    await loadAll();
+    toast("Finalizado em " + dur + " min. Agora o retorno:");
+    openReturnFlow(a, c, open.id);
+  } catch (e) { toast(friendlyError(e)); }
+}
+/* Retorno: 14/21/28/35, horários livres reais, aprovar na frente da cliente. */
+function openReturnFlow(appt, cliente, atendimentoId) {
+  if (!cliente) { render(); return; }
+  let interval = cliente.retorno_intervalo_dias || 21;
+  let chosenDay = addDays(startOfDay(new Date()), interval);
+  let chosenTime = null;
+  const dur = durationOf(cliente);
+  function draw() {
+    const times = freeTimes(chosenDay, dur, null);
+    if (chosenTime && !times.some((t) => t.getTime() === chosenTime.getTime())) chosenTime = null;
+    const pill = (d, label, cls) =>
+      '<button class="pill ' + (interval === d ? "on" : "") + '" data-interval="' + d + '">' +
+      d + " dias" + (label ? '<small class="' + cls + '">' + label + "</small>" : "") + "</button>";
+    openModal(
+      "<h2>Marcar retorno da " + esc(firstName(cliente.nome)) + "</h2>" +
+      '<p class="sub">Escolha o prazo com ela, o horário livre e toque em Aprovar. ' +
+      "Ela sai daqui com a manutenção já marcada.</p>" +
+      '<div class="pills">' +
+      pill(14, "", "") + pill(21, "Recomendado", "rec") +
+      pill(28, "Recomendado", "rec") + pill(35, "Não recomendado", "nrec") + "</div>" +
+      '<label class="f">Data do retorno</label>' +
+      '<input class="f" type="date" id="ret-date" value="' +
+      chosenDay.getFullYear() + "-" + pad(chosenDay.getMonth() + 1) + "-" + pad(chosenDay.getDate()) + '">' +
+      '<label class="f">Horários livres em ' + esc(fmtDate(chosenDay)) + "</label>" +
+      (times.length
+        ? '<div class="times">' + times.map((t) =>
+            '<button class="pill ' + (chosenTime && t.getTime() === chosenTime.getTime() ? "on" : "") +
+            '" data-time="' + t.getTime() + '">' + fmtTime(t) + "</button>").join("") + "</div>"
+        : '<p class="small">Nenhum horário livre nesse dia para ' + dur + " min. Escolha outra data.</p>") +
+      '<div class="row"><button class="btn btn-primary" id="ret-approve" ' +
+      (chosenTime ? "" : "disabled") + ">Aprovar retorno</button></div>" +
+      '<div class="row"><button class="btn btn-ghost" id="ret-skip">Agora não</button></div>'
+    );
+    document.querySelectorAll("[data-interval]").forEach((b) => {
+      b.onclick = () => {
+        interval = Number(b.dataset.interval);
+        chosenDay = addDays(startOfDay(new Date()), interval);
+        chosenTime = null; draw();
+      };
+    });
+    $("#ret-date").onchange = (e) => {
+      const [y, m, d] = e.target.value.split("-").map(Number);
+      if (y) { chosenDay = new Date(y, m - 1, d); chosenTime = null; draw(); }
+    };
+    document.querySelectorAll("[data-time]").forEach((b) => {
+      b.onclick = () => { chosenTime = new Date(Number(b.dataset.time)); draw(); };
+    });
+    $("#ret-skip").onclick = () => { closeModal(); render(); };
+    $("#ret-approve").onclick = () => act(async () => {
+      const fim = new Date(chosenTime.getTime() + dur * 60000);
+      if (!slotFits(chosenTime, fim, null)) throw new Error("Esse horário acabou de ser ocupado.");
+      const created = await api("agendamentos", {
+        method: "POST",
+        body: {
+          designer_id: state.user.id, cliente_id: cliente.id, tipo: "retorno",
+          servico: appt.servico || cliente.tecnica_padrao || "Manutenção",
+          tecnica: appt.tecnica || cliente.tecnica_padrao || null,
+          inicio: chosenTime.toISOString(), fim: fim.toISOString(),
+          valor: appt.valor || 0, status: "confirmado",
+        },
+      });
+      await api("clientes?id=eq." + q(cliente.id), {
+        method: "PATCH", body: { retorno_intervalo_dias: interval },
+      });
+      if (atendimentoId) {
+        await api("atendimentos?id=eq." + q(atendimentoId), {
+          method: "PATCH",
+          body: {
+            retorno_intervalo_dias: interval,
+            proximo_retorno_em: chosenTime.toISOString().slice(0, 10),
+          },
+        });
+      }
+      closeModal();
+      await loadAll();
+      openMessage("Retorno marcado", cliente, msgRetornoMarcado(cliente, created[0]));
+    }, "Retorno aprovado.");
+  }
+  draw();
+}
+function openReschedule(id) {
+  const a = state.agendamentos.find((x) => x.id === id);
+  if (!a) return;
+  const c = clienteById(a.cliente_id);
+  const dur = Math.round((new Date(a.fim) - new Date(a.inicio)) / 60000) || durationOf(c);
+  const options = [];
+  for (let i = 0; i < 14 && options.length < 3; i++) {
+    const day = addDays(startOfDay(new Date()), i);
+    if (!isWorkDay(day)) continue;
+    freeTimes(day, dur, a.id).slice(0, 2).forEach((t) => {
+      if (options.length < 3) options.push(t);
+    });
+  }
+  openModal(
+    "<h2>Procurar próximo horário</h2>" +
+    '<p class="sub">Opções livres para ' + esc(c ? c.nome : "a cliente") +
+    ". Toque numa opção para remarcar, ou envie as opções para ela escolher.</p>" +
+    (options.length
+      ? '<div class="times">' + options.map((t) =>
+          '<button class="pill" data-opt="' + t.getTime() + '">' +
+          esc(fmtDate(t)) + "<small>" + esc(fmtTime(t)) + "</small></button>").join("") + "</div>"
+      : '<p class="small">Sem horários livres nos próximos dias.</p>') +
+    (c && options.length
+      ? '<div class="row"><button class="btn btn-soft" id="resched-msg">Mensagem com as opções</button></div>'
+      : "")
+  );
+  document.querySelectorAll("[data-opt]").forEach((b) => {
+    b.onclick = () => act(async () => {
+      const inicio = new Date(Number(b.dataset.opt));
+      const fim = new Date(inicio.getTime() + dur * 60000);
+      if (!slotFits(inicio, fim, a.id)) throw new Error("Esse horário acabou de ser ocupado.");
+      await api("agendamentos?id=eq." + q(a.id), {
+        method: "PATCH",
+        body: {
+          inicio: inicio.toISOString(), fim: fim.toISOString(), status: "confirmado",
+          lembrete_7d_enviado_em: null, lembrete_1d_enviado_em: null,
+        },
+      });
+      closeModal();
+    }, "Remarcado.");
+  });
+  const msgBtn = $("#resched-msg");
+  if (msgBtn) msgBtn.onclick = () => openMessage("Opções de horário", c, msgRemarcar(c, options));
+}
+
+/* ---------- Agenda ---------- */
+function agendaHtml() {
+  const list = apptsOfDay(state.day);
+  let html = dateNavHtml();
+  html += list.length ? list.map(apptCard).join("")
+    : '<div class="card empty"><div class="big">✿</div><p>Nenhum atendimento neste dia.</p></div>';
+  html += '<div class="row"><button class="btn btn-primary" id="new-appt">+ Agendar horário</button></div>';
+  const upcoming = activeAppts()
+    .filter((a) => new Date(a.inicio) > addDays(startOfDay(new Date()), 1))
+    .sort((a, b) => new Date(a.inicio) - new Date(b.inicio)).slice(0, 10);
+  if (upcoming.length) {
+    html += '<h2 class="sec">Próximos dias</h2>' + upcoming.map((a) => {
+      const c = clienteById(a.cliente_id);
+      return '<div class="card"><h3>' + esc(c ? c.nome : "Cliente") + "</h3>" +
+        '<div class="meta">' + esc(fmtDate(a.inicio)) + " às " + esc(fmtTime(a.inicio)) +
+        (a.servico ? " · " + esc(a.servico) : "") + "</div></div>";
+    }).join("");
+  }
+  return html;
+}
+function bindAgenda() {
+  bindDateNav(); bindApptActions();
+  const na = $("#new-appt"); if (na) na.onclick = () => openApptForm(null);
+}
+function openApptForm(clienteId) {
+  if (!state.clientes.length) { toast("Cadastre uma cliente primeiro."); openClientForm(null); return; }
+  const day = state.day;
+  openModal(
+    "<h2>Agendar horário</h2>" +
+    '<p class="sub">Escolha a cliente e um horário livre de verdade.</p>' +
+    '<label class="f">Cliente</label><select class="f" id="ap-cliente">' +
+    state.clientes.map((c) =>
+      '<option value="' + c.id + '"' + (c.id === clienteId ? " selected" : "") + ">" +
+      esc(c.nome) + "</option>").join("") + "</select>" +
+    '<div class="grid2"><div><label class="f">Data</label>' +
+    '<input class="f" type="date" id="ap-date" value="' +
+    day.getFullYear() + "-" + pad(day.getMonth() + 1) + "-" + pad(day.getDate()) + '"></div>' +
+    '<div><label class="f">Duração (min)</label>' +
+    '<input class="f" type="number" id="ap-dur" min="10" max="600" step="5" value="120"></div></div>' +
+    '<label class="f">Horários livres</label><div id="ap-times"></div>' +
+    '<div class="grid2"><div><label class="f">Serviço</label>' +
+    '<input class="f" id="ap-servico" placeholder="Manutenção fibra"></div>' +
+    '<div><label class="f">Valor (R$)</label>' +
+    '<input class="f" type="number" id="ap-valor" min="0" step="0.01" placeholder="150"></div></div>' +
+    '<div class="row"><button class="btn btn-primary" id="ap-save" disabled>Agendar</button></div>'
+  );
+  let chosen = null;
+  function drawTimes() {
+    const [y, m, d] = $("#ap-date").value.split("-").map(Number);
+    const dur = Number($("#ap-dur").value) || 120;
+    const cliente = clienteById($("#ap-cliente").value);
+    if (cliente && cliente.duracao_media_min && !drawTimes.touched) {
+      $("#ap-dur").value = cliente.duracao_media_min;
+    }
+    const times = y ? freeTimes(new Date(y, m - 1, d), Number($("#ap-dur").value) || dur, null) : [];
+    chosen = null; $("#ap-save").disabled = true;
+    $("#ap-times").innerHTML = times.length
+      ? '<div class="times">' + times.map((t) =>
+          '<button class="pill" data-t="' + t.getTime() + '">' + fmtTime(t) + "</button>").join("") + "</div>"
+      : '<p class="small">Nenhum horário livre nesse dia.</p>';
+    document.querySelectorAll("#ap-times [data-t]").forEach((b) => {
+      b.onclick = () => {
+        chosen = new Date(Number(b.dataset.t));
+        document.querySelectorAll("#ap-times .pill").forEach((p) => p.classList.remove("on"));
+        b.classList.add("on");
+        $("#ap-save").disabled = false;
+      };
+    });
+  }
+  $("#ap-cliente").onchange = () => { drawTimes.touched = false; drawTimes(); };
+  $("#ap-date").onchange = drawTimes;
+  $("#ap-dur").onchange = () => { drawTimes.touched = true; drawTimes(); };
+  drawTimes();
+  $("#ap-save").onclick = () => act(async () => {
+    if (!chosen) throw new Error("Escolha um horário livre.");
+    const dur = Number($("#ap-dur").value) || 120;
+    const fim = new Date(chosen.getTime() + dur * 60000);
+    if (!slotFits(chosen, fim, null)) throw new Error("Esse horário bate com outro atendimento.");
+    const cliente = clienteById($("#ap-cliente").value);
+    await api("agendamentos", {
+      method: "POST",
+      body: {
+        designer_id: state.user.id, cliente_id: cliente.id, tipo: "atendimento",
+        servico: $("#ap-servico").value.trim() || cliente.tecnica_padrao || "Atendimento",
+        tecnica: cliente.tecnica_padrao || null,
+        inicio: chosen.toISOString(), fim: fim.toISOString(),
+        valor: Number($("#ap-valor").value) || 0, status: "agendado",
+      },
+    });
+    state.day = startOfDay(chosen);
+    closeModal();
+  }, "Horário agendado.");
+}
+
+/* ---------- Clientes / ficha ---------- */
+function clientesHtml() {
+  const term = state.search.trim().toLowerCase();
+  const list = state.clientes.filter((c) => !term || c.nome.toLowerCase().includes(term));
+  let html = '<input class="search" id="client-search" type="search" placeholder="Buscar cliente…" value="' +
+    esc(state.search) + '">';
+  html += '<div class="row"><button class="btn btn-primary" id="new-client">+ Nova cliente</button></div>';
+  if (!list.length) {
+    html += '<div class="card empty"><div class="big">♡</div><p>' +
+      (state.clientes.length ? "Nenhuma cliente com esse nome." : "Nenhuma cliente ainda.") + "</p></div>";
+  }
+  html += list.map((c) => {
+    const lv = lastVisit(c);
+    const future = futureApptOf(c.id);
+    return '<div class="card"><h3>' + esc(c.nome) + "</h3>" +
+      '<div class="meta">' +
+      (c.tecnica_padrao ? esc(c.tecnica_padrao) + " · " : "") +
+      "retorno a cada " + (c.retorno_intervalo_dias || 21) + " dias" +
+      (lv ? " · última visita " + esc(fmtDate(lv)) : "") + "</div>" +
+      "<div>" +
+      (c.alergia ? '<span class="chip bad">Alergia: ' + esc(c.alergia) + "</span>" : "") +
+      (future ? '<span class="chip ok">Próximo: ' + esc(fmtDate(future.inicio)) + " " +
+        esc(fmtTime(future.inicio)) + "</span>" : '<span class="chip warn">Sem horário marcado</span>') +
+      "</div>" +
+      '<div class="row">' +
+      '<button class="btn btn-soft" data-client-open="' + c.id + '">Ficha</button>' +
+      '<button class="btn btn-soft" data-client-appt="' + c.id + '">Agendar</button>' +
+      '<button class="btn btn-soft" data-client-reparo="' + c.id + '">Reparo</button></div></div>';
+  }).join("");
+  return html;
+}
+function bindClientes() {
+  const s = $("#client-search");
+  if (s) s.oninput = () => {
+    state.search = s.value;
+    const pos = s.selectionStart;
+    render();
+    const again = $("#client-search");
+    if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+  };
+  const nc = $("#new-client"); if (nc) nc.onclick = () => openClientForm(null);
+  document.querySelectorAll("[data-client-open]").forEach((b) => {
+    b.onclick = () => openClientDetail(b.dataset.clientOpen);
+  });
+  document.querySelectorAll("[data-client-appt]").forEach((b) => {
+    b.onclick = () => openApptForm(b.dataset.clientAppt);
+  });
+  document.querySelectorAll("[data-client-reparo]").forEach((b) => {
+    b.onclick = () => openReparo(b.dataset.clientReparo);
+  });
+}
+function openClientForm(cliente) {
+  const c = cliente || {};
+  const others = state.clientes.filter((x) => x.id !== c.id);
+  openModal(
+    "<h2>" + (cliente ? "Editar ficha" : "Nova cliente") + "</h2>" +
+    '<p class="sub">Ficha simples: o que você precisa lembrar na próxima visita.</p>' +
+    '<label class="f">Nome *</label><input class="f" id="cf-nome" value="' + esc(c.nome || "") + '">' +
+    '<label class="f">WhatsApp</label><input class="f" id="cf-whats" inputmode="tel" placeholder="(27) 99999-9999" value="' + esc(c.whatsapp || "") + '">' +
+    '<div class="grid2"><div><label class="f">Aniversário — dia</label>' +
+    '<input class="f" type="number" id="cf-aniv-dia" min="1" max="31" value="' + (c.aniversario_dia || "") + '"></div>' +
+    '<div><label class="f">Aniversário — mês</label>' +
+    '<input class="f" type="number" id="cf-aniv-mes" min="1" max="12" value="' + (c.aniversario_mes || "") + '"></div></div>' +
+    '<label class="f">Alergia / sensibilidade</label><input class="f" id="cf-alergia" placeholder="Ex.: gel de uma marca específica" value="' + esc(c.alergia || "") + '">' +
+    '<div class="grid2"><div><label class="f">Técnica padrão</label>' +
+    '<input class="f" id="cf-tecnica" placeholder="Manutenção fibra" value="' + esc(c.tecnica_padrao || "") + '"></div>' +
+    '<div><label class="f">Produto usado</label>' +
+    '<input class="f" id="cf-produto" value="' + esc(c.produto_padrao || "") + '"></div></div>' +
+    '<label class="f">Cor / formato preferido</label><input class="f" id="cf-cor" placeholder="Nude, almond" value="' + esc(c.cor_formato_preferido || "") + '">' +
+    '<label class="f">Retorno a cada</label><select class="f" id="cf-retorno">' +
+    [14, 21, 28, 35].map((d) =>
+      '<option value="' + d + '"' + ((c.retorno_intervalo_dias || 21) === d ? " selected" : "") + ">" +
+      d + " dias" + (d === 21 || d === 28 ? " (recomendado)" : d === 35 ? " (não recomendado)" : "") +
+      "</option>").join("") + "</select>" +
+    '<label class="f">Veio por indicação de</label><select class="f" id="cf-indicada">' +
+    '<option value="">Ninguém</option>' +
+    others.map((o) => '<option value="' + o.id + '"' + (c.indicada_por === o.id ? " selected" : "") +
+      ">" + esc(o.nome) + "</option>").join("") + "</select>" +
+    '<label class="f">Observações</label><textarea class="f" id="cf-obs">' + esc(c.observacoes || "") + "</textarea>" +
+    '<div class="row"><button class="btn btn-primary" id="cf-save">' +
+    (cliente ? "Salvar ficha" : "Cadastrar cliente") + "</button></div>" +
+    (cliente ? '<div class="row"><button class="btn btn-danger" id="cf-delete">Apagar cliente</button></div>' : "")
+  );
+  $("#cf-save").onclick = () => act(async () => {
+    const nome = $("#cf-nome").value.trim();
+    if (!nome) throw new Error("Informe o nome da cliente.");
+    const dia = Number($("#cf-aniv-dia").value) || null;
+    const mes = Number($("#cf-aniv-mes").value) || null;
+    if ((dia === null) !== (mes === null)) throw new Error("Aniversário precisa de dia e mês.");
+    const body = {
+      designer_id: state.user.id, nome,
+      whatsapp: $("#cf-whats").value.trim() || null,
+      aniversario_dia: dia, aniversario_mes: mes,
+      alergia: $("#cf-alergia").value.trim() || null,
+      tecnica_padrao: $("#cf-tecnica").value.trim() || null,
+      produto_padrao: $("#cf-produto").value.trim() || null,
+      cor_formato_preferido: $("#cf-cor").value.trim() || null,
+      retorno_intervalo_dias: Number($("#cf-retorno").value),
+      indicada_por: $("#cf-indicada").value || null,
+      observacoes: $("#cf-obs").value.trim() || null,
+    };
+    if (cliente) await api("clientes?id=eq." + q(cliente.id), { method: "PATCH", body });
+    else await api("clientes", { method: "POST", body });
+    closeModal();
+  }, cliente ? "Ficha salva." : "Cliente cadastrada.");
+  const del = $("#cf-delete");
+  if (del) del.onclick = () => {
+    if (!confirm("Apagar " + cliente.nome + " da sua lista? Os atendimentos dela também saem da agenda.")) return;
+    act(async () => {
+      const now = new Date().toISOString();
+      await api("agendamentos?cliente_id=eq." + q(cliente.id) + "&deleted_at=is.null",
+        { method: "PATCH", body: { deleted_at: now } });
+      await api("clientes?id=eq." + q(cliente.id), { method: "PATCH", body: { deleted_at: now } });
+      closeModal();
+    }, "Cliente apagada.");
+  };
+}
+function openClientDetail(id) {
+  const c = clienteById(id);
+  if (!c) return;
+  const history = state.atendimentos.filter((t) => t.cliente_id === id && t.finalizado_em);
+  const totalValor = history.reduce((s, t) => s + Number(t.valor || 0), 0);
+  const totalMin = history.reduce((s, t) => s + (t.duracao_real_min || 0), 0);
+  const porHora = totalMin > 0 ? totalValor / (totalMin / 60) : 0;
+  const future = futureApptOf(id);
+  const indicada = c.indicada_por ? clienteById(c.indicada_por) : null;
+  openModal(
+    "<h2>" + esc(c.nome) + "</h2>" +
+    '<p class="sub">Ficha simples da cliente</p>' +
+    '<div class="kv"><span>WhatsApp</span><b>' + esc(c.whatsapp || "—") + "</b></div>" +
+    '<div class="kv"><span>Aniversário</span><b>' +
+    (c.aniversario_dia ? pad(c.aniversario_dia) + "/" + pad(c.aniversario_mes) : "—") + "</b></div>" +
+    '<div class="kv"><span>Alergia / sensibilidade</span><b>' + esc(c.alergia || "Nenhuma registrada") + "</b></div>" +
+    '<div class="kv"><span>Técnica / produto</span><b>' +
+    esc([c.tecnica_padrao, c.produto_padrao].filter(Boolean).join(" · ") || "—") + "</b></div>" +
+    '<div class="kv"><span>Cor / formato</span><b>' + esc(c.cor_formato_preferido || "—") + "</b></div>" +
+    '<div class="kv"><span>Retorno</span><b>a cada ' + (c.retorno_intervalo_dias || 21) + " dias</b></div>" +
+    '<div class="kv"><span>Tempo médio dela</span><b>' +
+    (c.duracao_media_min ? c.duracao_media_min + " min" : "ainda aprendendo") + "</b></div>" +
+    '<div class="kv"><span>Atraso médio</span><b>' +
+    ((c.atraso_medio_min || 0) > 0 ? c.atraso_medio_min + " min" : "pontual") + "</b></div>" +
+    '<div class="kv"><span>Atendimentos</span><b>' + history.length + "</b></div>" +
+    (porHora ? '<div class="kv"><span>Ganho por hora com ela</span><b>' + esc(fmtMoney(porHora)) + "</b></div>" : "") +
+    (indicada ? '<div class="kv"><span>Indicada por</span><b>' + esc(indicada.nome) + "</b></div>" : "") +
+    '<div class="kv"><span>Próximo horário</span><b>' +
+    (future ? esc(fmtDate(future.inicio)) + " às " + esc(fmtTime(future.inicio)) : "nenhum") + "</b></div>" +
+    (c.observacoes ? '<p class="small mt">' + esc(c.observacoes) + "</p>" : "") +
+    '<div class="row"><button class="btn btn-primary" id="cd-appt">Agendar</button>' +
+    '<button class="btn btn-soft" id="cd-edit">Editar ficha</button></div>' +
+    '<div class="row"><button class="btn btn-soft" id="cd-reparo">Reparo / garantia</button></div>'
+  );
+  $("#cd-appt").onclick = () => openApptForm(id);
+  $("#cd-edit").onclick = () => openClientForm(c);
+  $("#cd-reparo").onclick = () => openReparo(id);
+}
+/* Reparo: garantia, preço e encaixe rápido de 10–15 min. */
+function openReparo(clienteId) {
+  const c = clienteById(clienteId);
+  if (!c) return;
+  const cfg = state.config || {};
+  const lv = lastVisit(c);
+  const dias = lv ? daysBetween(lv, new Date()) : null;
+  const garantia = cfg.garantia_dias != null ? cfg.garantia_dias : 7;
+  const naGarantia = dias !== null && dias <= garantia;
+  const preco = Number(cfg.preco_reparo || 0);
+  const options = [];
+  for (let i = 0; i < 4 && options.length < 6; i++) {
+    const day = addDays(startOfDay(new Date()), i);
+    if (!isWorkDay(day)) continue;
+    freeTimes(day, 15, null).slice(0, 3).forEach((t) => {
+      if (options.length < 6) options.push(t);
+    });
+  }
+  let chosen = options[0] || null;
+  function draw() {
+    openModal(
+      "<h2>Reparo da " + esc(firstName(c.nome)) + "</h2>" +
+      '<p class="sub">' +
+      (dias === null ? "Sem atendimento anterior registrado."
+        : "Último atendimento há " + dias + " dia" + (dias === 1 ? "" : "s") + ". ") +
+      (naGarantia
+        ? "Está dentro da garantia de " + garantia + " dias: reparo sem custo."
+        : "Passou da garantia de " + garantia + " dias: reparo de " + fmtMoney(preco) + ".") +
+      "</p>" +
+      '<label class="f">Encaixe rápido (15 min)</label>' +
+      (options.length
+        ? '<div class="times">' + options.map((t) =>
+            '<button class="pill ' + (chosen && t.getTime() === chosen.getTime() ? "on" : "") +
+            '" data-opt="' + t.getTime() + '">' + esc(fmtDate(t)) +
+            "<small>" + esc(fmtTime(t)) + "</small></button>").join("") + "</div>"
+        : '<p class="small">Nenhum encaixe rápido nos próximos dias sem atrasar a próxima cliente.</p>') +
+      '<div class="row"><button class="btn btn-primary" id="rep-save" ' +
+      (chosen ? "" : "disabled") + ">Agendar reparo e preparar mensagem</button></div>"
+    );
+    document.querySelectorAll("[data-opt]").forEach((b) => {
+      b.onclick = () => { chosen = new Date(Number(b.dataset.opt)); draw(); };
+    });
+    $("#rep-save").onclick = () => act(async () => {
+      const fim = new Date(chosen.getTime() + 15 * 60000);
+      if (!slotFits(chosen, fim, null)) throw new Error("Esse encaixe acabou de ser ocupado.");
+      await api("agendamentos", {
+        method: "POST",
+        body: {
+          designer_id: state.user.id, cliente_id: c.id, tipo: "reparo",
+          servico: "Reparo de unha", inicio: chosen.toISOString(), fim: fim.toISOString(),
+          valor: naGarantia ? 0 : preco, status: "confirmado",
+        },
+      });
+      closeModal();
+      await loadAll();
+      openMessage("Mensagem do reparo", c, msgReparo(c, naGarantia, preco, chosen));
+    }, "Reparo agendado.");
+  }
+  draw();
+}
+
+/* ---------- Resumo ---------- */
+function resumoHtml() {
+  const today = startOfDay(new Date());
+  const weekStart = addDays(today, -today.getDay());
+  const weekEnd = addDays(weekStart, 7);
+  const doneWeek = state.atendimentos.filter((t) =>
+    t.finalizado_em && new Date(t.finalizado_em) >= weekStart && new Date(t.finalizado_em) < weekEnd);
+  const valorSemana = doneWeek.reduce((s, t) => s + Number(t.valor || 0), 0);
+  const retornosSemana = state.agendamentos.filter((a) =>
+    a.tipo === "retorno" && a.status === "finalizado" &&
+    new Date(a.inicio) >= weekStart && new Date(a.inicio) < weekEnd).length;
+  const tomorrow = apptsOfDay(addDays(today, 1)).filter((a) =>
+    ["agendado", "confirmado"].includes(a.status));
+  let vagos = 0;
+  for (let i = 1; i <= 7; i++) {
+    const day = addDays(today, i);
+    if (isWorkDay(day)) vagos += freeTimes(day, 120, null).length;
+  }
+  const sumidas = state.clientes.filter((c) => {
+    const lv = lastVisit(c);
+    return lv && daysBetween(lv, today) >= 45 && !futureApptOf(c.id);
+  }).length;
+  return '<h2 class="sec">Resumo da semana</h2>' +
+    '<div class="stats">' +
+    '<div class="stat"><b>' + doneWeek.length + "</b><span>clientes atendidas</span></div>" +
+    '<div class="stat"><b>' + esc(fmtMoney(valorSemana)) + "</b><span>entrou na semana</span></div>" +
+    '<div class="stat"><b>' + retornosSemana + "</b><span>retornos feitos</span></div>" +
+    '<div class="stat"><b>' + sumidas + "</b><span>clientes sumidas</span></div></div>" +
+    '<div class="card mt"><h3>Amanhã</h3><p class="reason">' +
+    (tomorrow.length
+      ? "Você tem " + tomorrow.length + " atendimento" + (tomorrow.length === 1 ? "" : "s") + ": " +
+        tomorrow.map((a) => {
+          const c = clienteById(a.cliente_id);
+          return esc(c ? firstName(c.nome) : "Cliente") + " às " + esc(fmtTime(a.inicio));
+        }).join(", ") + "."
+      : "Nenhum atendimento marcado para amanhã.") + "</p>" +
+    '<p class="small">Na próxima semana ainda cabem cerca de ' + vagos +
+    " horários de atendimento. Horário vago se preenche chamando a cliente certa no privado, nunca anunciando agenda vazia.</p></div>" +
+    '<div class="card"><h3>O que o programa fez por você</h3>' +
+    '<div class="kv"><span>Lembretes prontos aguardando</span><b>' +
+    activeAppts().filter((a) => {
+      const d = daysBetween(today, a.inicio);
+      return (d === 7 && !a.lembrete_7d_enviado_em) || (d === 1 && !a.lembrete_1d_enviado_em);
+    }).length + "</b></div>" +
+    '<div class="kv"><span>Horários vagos com sugestão</span><b>' + openSlots().length + "</b></div>" +
+    '<div class="kv"><span>Clientes na sua base</span><b>' + state.clientes.length + "</b></div></div>";
+}
+function bindResumo() {}
+
+/* ---------- Mais: planos, ajustes, conta ---------- */
+function maisHtml() {
+  const plano = (state.designer && state.designer.plano) || "essencial";
+  const cfg = state.config || {};
+  const planCard = (key, nome, preco, items) =>
+    '<div class="card plan ' + (plano === key ? "current" : "") + '">' +
+    "<h3>" + nome + (plano === key ? ' <span class="chip salmon">Seu plano</span>' : "") + "</h3>" +
+    '<div class="price">' + preco + "<small>/mês</small></div><ul>" +
+    items.map((i) => "<li>" + i + "</li>").join("") + "</ul>" +
+    (plano === key ? "" :
+      '<div class="row"><button class="btn btn-primary" data-plan="' + key + '">Escolher ' + nome + "</button></div>") +
+    "</div>";
+  return '<h2 class="sec">Planos</h2>' +
+    planCard("essencial", "Básico", "R$ 19,90", [
+      "Agenda do dia e retorno marcado na frente da cliente",
+      "Lembrete pronto para WhatsApp",
+      "Ficha simples com alergia, técnica e cor/formato",
+      "Aniversário da cliente com parabéns pronto",
+    ]) +
+    planCard("full", "Full", "R$ 39,90", [
+      "Tudo do Básico",
+      "Encaixe inteligente quando alguém desmarca",
+      "Lembrete 1 semana e 1 dia antes",
+      "Cliente sumida, reparo/garantia e resumo de domingo",
+      "Tempo real e atraso de cada cliente aprendidos",
+    ]) +
+    '<p class="small">Sem fidelidade e sem multa. Reembolso em até 7 dias se não gostar. ' +
+    "Seus dados nunca ficam bloqueados.</p>" +
+    '<h2 class="sec">Seus ajustes</h2>' +
+    '<div class="card">' +
+    '<div class="grid2"><div><label class="f">Começa às</label>' +
+    '<input class="f" type="time" id="cfg-inicio" value="' + esc(String(cfg.horario_inicio || "08:00").slice(0, 5)) + '"></div>' +
+    '<div><label class="f">Termina às</label>' +
+    '<input class="f" type="time" id="cfg-fim" value="' + esc(String(cfg.horario_fim || "19:00").slice(0, 5)) + '"></div></div>' +
+    '<div class="grid2"><div><label class="f">Respiro entre clientes (min)</label>' +
+    '<input class="f" type="number" id="cfg-respiro" min="0" max="60" value="' + (cfg.respiro_min != null ? cfg.respiro_min : 10) + '"></div>' +
+    '<div><label class="f">Garantia (dias)</label>' +
+    '<input class="f" type="number" id="cfg-garantia" min="0" max="60" value="' + (cfg.garantia_dias != null ? cfg.garantia_dias : 7) + '"></div></div>' +
+    '<label class="f">Preço do reparo fora da garantia (R$)</label>' +
+    '<input class="f" type="number" id="cfg-reparo" min="0" step="0.01" value="' + Number(cfg.preco_reparo || 0) + '">' +
+    '<div class="row"><button class="btn btn-primary" id="cfg-save">Salvar ajustes</button></div></div>' +
+    '<h2 class="sec">Sua conta</h2>' +
+    '<div class="card"><div class="kv"><span>Nome</span><b>' + esc((state.designer && state.designer.nome) || "—") + "</b></div>" +
+    '<div class="kv"><span>E-mail</span><b>' + esc(state.user.email || "—") + "</b></div>" +
+    '<div class="row"><button class="btn btn-soft" id="export-csv">Exportar minhas clientes</button></div>' +
+    '<div class="row"><button class="btn btn-soft" id="load-examples2">Carregar clientes de exemplo</button></div>' +
+    '<div class="row"><button class="btn btn-danger" id="delete-examples">Apagar clientes de exemplo</button></div>' +
+    '<div class="row"><button class="btn btn-ghost" id="sign-out">Sair da conta</button></div></div>' +
+    '<p class="small">Suas clientes são suas: exporte quando quiser. ' +
+    "Este programa nunca apaga nada da sua Google Agenda.</p>";
+}
+function bindMais() {
+  document.querySelectorAll("[data-plan]").forEach((b) => {
+    b.onclick = () => act(async () => {
+      const updated = await api("designers?id=eq." + q(state.user.id), {
+        method: "PATCH", body: { plano: b.dataset.plan },
+      });
+      if (!updated.length) throw new Error("Não consegui trocar o plano. Atualize e tente de novo.");
+    }, "Plano atualizado.");
+  });
+  const save = $("#cfg-save");
+  if (save) save.onclick = () => act(async () => {
+    await api("configuracoes?designer_id=eq." + q(state.user.id), {
+      method: "PATCH",
+      body: {
+        horario_inicio: $("#cfg-inicio").value || "08:00",
+        horario_fim: $("#cfg-fim").value || "19:00",
+        respiro_min: Math.max(0, Math.min(60, Number($("#cfg-respiro").value) || 0)),
+        garantia_dias: Math.max(0, Math.min(60, Number($("#cfg-garantia").value) || 0)),
+        preco_reparo: Math.max(0, Number($("#cfg-reparo").value) || 0),
+      },
+    });
+  }, "Ajustes salvos.");
+  const exp = $("#export-csv");
+  if (exp) exp.onclick = exportCsv;
+  const ex = $("#load-examples2"); if (ex) ex.onclick = loadExamples;
+  const del = $("#delete-examples"); if (del) del.onclick = deleteExamples;
+  const out = $("#sign-out"); if (out) out.onclick = signOut;
+}
+function exportCsv() {
+  const rows = [["nome", "whatsapp", "tecnica", "retorno_dias", "ultima_visita"]];
+  state.clientes.forEach((c) => {
+    const lv = lastVisit(c);
+    rows.push([c.nome, c.whatsapp || "", c.tecnica_padrao || "",
+      c.retorno_intervalo_dias || 21, lv ? lv.toISOString().slice(0, 10) : ""]);
+  });
+  const csv = rows.map((r) => r.map((v) => '"' + String(v).replace(/"/g, '""') + '"').join(";")).join("\n");
+  const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "minhas-clientes.csv";
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast("Lista de clientes exportada.");
+}
+
+/* ---------- exemplos rotulados ---------- */
+async function loadExamples() {
+  await act(async () => {
+    if (state.clientes.some((c) => /\(exemplo\)/i.test(c.nome)))
+      throw new Error("Os exemplos já estão carregados.");
+    const today = startOfDay(new Date());
+    const mk = async (nome, extra) => {
+      const created = await api("clientes", {
+        method: "POST",
+        body: Object.assign({
+          designer_id: state.user.id, nome: nome + " (exemplo)",
+          tecnica_padrao: "Manutenção fibra", cor_formato_preferido: "Nude, almond",
+          retorno_intervalo_dias: 21, duracao_media_min: 120,
+        }, extra || {}),
+      });
+      return created[0];
+    };
+    const maria = await mk("Maria", {
+      aniversario_dia: today.getDate(), aniversario_mes: today.getMonth() + 1,
+      ultima_visita_em: addDays(today, -21).toISOString(),
+    });
+    const camila = await mk("Camila", { ultima_visita_em: addDays(today, -50).toISOString() });
+    const beatriz = await mk("Beatriz", {
+      alergia: "Sensibilidade a um gel específico",
+      ultima_visita_em: addDays(today, -14).toISOString(),
+    });
+    const appt = (cliente, day, hour, status) => {
+      const inicio = new Date(day); inicio.setHours(hour, 0, 0, 0);
+      const fim = new Date(inicio.getTime() + 120 * 60000);
+      return api("agendamentos", {
+        method: "POST",
+        body: {
+          designer_id: state.user.id, cliente_id: cliente.id, tipo: "retorno",
+          servico: "Manutenção fibra", inicio: inicio.toISOString(), fim: fim.toISOString(),
+          valor: 150, status: status || "agendado",
+        },
+      });
+    };
+    await appt(maria, today, 9);
+    await appt(beatriz, addDays(today, 1), 14);
+    await appt(camila, addDays(today, 7), 10);
+  }, "Exemplos carregados. Apague quando quiser em Mais.");
+}
+async function deleteExamples() {
+  const exemplos = state.clientes.filter((c) => /\(exemplo\)/i.test(c.nome));
+  if (!exemplos.length) { toast("Não há clientes de exemplo."); return; }
+  if (!confirm("Apagar as " + exemplos.length + " clientes de exemplo e os horários delas?")) return;
+  await act(async () => {
+    const now = new Date().toISOString();
+    for (const c of exemplos) {
+      await api("agendamentos?cliente_id=eq." + q(c.id) + "&deleted_at=is.null",
+        { method: "PATCH", body: { deleted_at: now } });
+      await api("clientes?id=eq." + q(c.id), { method: "PATCH", body: { deleted_at: now } });
+    }
+  }, "Exemplos apagados.");
+}
+
+/* ---------- início ---------- */
+async function boot() {
+  captureAuthRedirect();
+  state.session = state.session || loadSession();
+  if (!state.session) { state.loading = false; render(); return; }
+  try {
+    if (!(await ensureFreshSession())) throw new Error("JWT expirado");
+    state.user = await fetchUser();
+    await loadAll();
+  } catch (e) {
+    saveSession(null);
+    state.user = null;
+    state.loginError = friendlyError(e);
+  }
+  state.loading = false;
+  render();
+}
+boot();
