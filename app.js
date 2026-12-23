@@ -626,6 +626,7 @@ function hojeHtml() {
     html += '<div class="card empty"><div class="big">✿</div>' +
       "<p>Sua agenda começa vazia, do seu jeito.</p>" +
       '<div class="row"><button class="btn btn-primary" id="first-client">Cadastrar primeira cliente</button></div>' +
+      '<div class="row"><button class="btn btn-soft" id="import-ics-empty">Importar agenda do Google (.ics)</button></div>' +
       '<div class="row"><button class="btn btn-soft" id="load-examples">Carregar clientes de exemplo</button></div>' +
       '<p class="small mt">Exemplos vêm rotulados e podem ser apagados depois.</p></div>';
   } else if (!list.length) {
@@ -651,6 +652,7 @@ function bindDateNav() {
 function bindHoje() {
   bindDateNav(); bindApptActions(); bindAlerts();
   const fc = $("#first-client"); if (fc) fc.onclick = () => openClientForm(null);
+  const imp = $("#import-ics-empty"); if (imp) imp.onclick = openImportIcs;
   const ex = $("#load-examples"); if (ex) ex.onclick = loadExamples;
   const na = $("#new-appt"); if (na) na.onclick = () => openApptForm(null);
 }
@@ -1363,6 +1365,11 @@ function maisHtml() {
     '<label class="f">Preço do reparo fora da garantia (R$)</label>' +
     '<input class="f" type="number" id="cfg-reparo" min="0" step="0.01" value="' + Number(cfg.preco_reparo || 0) + '">' +
     '<div class="row"><button class="btn btn-primary" id="cfg-save">Salvar ajustes</button></div></div>' +
+    '<h2 class="sec">Importar do Google Agenda</h2>' +
+    '<div class="card"><p class="small">Suas clientes já estão na Google Agenda? ' +
+    "Traga tudo de uma vez pelo arquivo <b>.ics</b>, sem recadastrar uma por uma. " +
+    "A importação só lê o arquivo: <b>nada é apagado nem alterado na sua Google Agenda</b>.</p>" +
+    '<div class="row"><button class="btn btn-primary" id="import-ics">Importar agenda do Google (.ics)</button></div></div>' +
     '<h2 class="sec">Sua conta</h2>' +
     '<div class="card"><div class="kv"><span>Nome</span><b>' + esc((state.designer && state.designer.nome) || "—") + "</b></div>" +
     '<div class="kv"><span>E-mail</span><b>' + esc(state.user.email || "—") + "</b></div>" +
@@ -1397,6 +1404,7 @@ function bindMais() {
   }, "Ajustes salvos.");
   const exp = $("#export-csv");
   if (exp) exp.onclick = exportCsv;
+  const imp = $("#import-ics"); if (imp) imp.onclick = openImportIcs;
   const ex = $("#load-examples2"); if (ex) ex.onclick = loadExamples;
   const del = $("#delete-examples"); if (del) del.onclick = deleteExamples;
   const out = $("#sign-out"); if (out) out.onclick = signOut;
@@ -1416,6 +1424,208 @@ function exportCsv() {
   a.click();
   URL.revokeObjectURL(a.href);
   toast("Lista de clientes exportada.");
+}
+
+/* ---------- importação do Google Agenda (.ics) ----------
+   O arquivo é lido só neste navegador. Nada é apagado nem alterado na
+   Google Agenda; a gravação vai apenas para o banco da própria designer. */
+let importState = null; // {parsed, plan, period, fileName}
+function openImportIcs() {
+  importState = null;
+  openModal(
+    "<h2>Importar agenda do Google</h2>" +
+    '<p class="sub">Traga suas clientes e horários pelo arquivo <b>.ics</b> da sua Google Agenda, sem recadastrar.</p>' +
+    '<div class="card"><h3>Como pegar o arquivo</h3>' +
+    '<p class="small mt">1. No computador, abra a <b>Google Agenda</b>.<br>' +
+    "2. Clique na engrenagem <b>Configurações</b>.<br>" +
+    "3. No menu, clique em <b>Importar e exportar</b>.<br>" +
+    "4. Em <b>Exportar</b>, clique no botão e baixe o arquivo <b>.zip</b>.<br>" +
+    "5. Abra o .zip e escolha aqui o arquivo <b>.ics</b> do seu calendário.</p></div>" +
+    '<p class="small">O arquivo é processado só neste aparelho. Nada é enviado para fora ' +
+    "além do seu próprio banco aqui do programa, e <b>nada é apagado nem alterado na sua Google Agenda</b>. " +
+    "Você confere tudo numa prévia antes de gravar.</p>" +
+    '<label class="f">Período para importar</label>' +
+    '<select class="f" id="imp-period">' +
+    '<option value="padrao" selected>Últimos 90 dias até 6 meses à frente</option>' +
+    '<option value="futuros">Só horários futuros</option>' +
+    '<option value="tudo">Tudo do arquivo (até 6 meses à frente)</option></select>' +
+    '<label class="f">Arquivo .ics</label>' +
+    '<input class="f" type="file" id="imp-file" accept=".ics,text/calendar">' +
+    '<div id="imp-preview"></div>'
+  );
+  $("#imp-period").onchange = () => { if (importState) renderImportPreview(); };
+  $("#imp-file").onchange = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const box = $("#imp-preview");
+    box.innerHTML = '<p class="small mt">Lendo o arquivo…</p>';
+    try {
+      const text = await file.text();
+      if (!/BEGIN:VCALENDAR|BEGIN:VEVENT/i.test(text))
+        throw new Error("Esse arquivo não parece um calendário .ics. Confira se escolheu o arquivo certo dentro do .zip.");
+      const parsed = window.IcsImport.parseIcs(text, {});
+      importState = { parsed, fileName: file.name };
+      renderImportPreview();
+    } catch (err) {
+      importState = null;
+      box.innerHTML = '<div class="alert bad">' + esc(friendlyError(err)) + "</div>";
+    }
+  };
+}
+function renderImportPreview() {
+  const period = $("#imp-period").value;
+  const plan = window.IcsImport.buildPlan(
+    importState.parsed.occurrences, state.clientes, state.agendamentos, period, new Date());
+  importState.plan = plan;
+  importState.period = period;
+  const r = plan.resumo, p = importState.parsed;
+  const ignorados = p.cancelled + p.invalid + plan.foraDoPeriodo;
+  let html = '<h2 class="sec">Prévia da importação</h2>' +
+    '<div class="card">' +
+    '<div class="kv"><span>Arquivo</span><b>' + esc(importState.fileName) + "</b></div>" +
+    '<div class="kv"><span>Eventos lidos no arquivo</span><b>' + p.totalEvents + "</b></div>" +
+    '<div class="kv"><span>Clientes novas</span><b>' + r.clientesNovas + "</b></div>" +
+    '<div class="kv"><span>Atendimentos futuros</span><b>' + r.futuros + "</b></div>" +
+    '<div class="kv"><span>Histórico (passados)</span><b>' + r.historico + "</b></div>" +
+    '<div class="kv"><span>Duplicados (já existem)</span><b>' + r.duplicados + "</b></div>" +
+    '<div class="kv"><span>Dia inteiro (desmarcados)</span><b>' + r.diaInteiro + "</b></div>" +
+    '<div class="kv"><span>Ignorados (cancelados/fora do período)</span><b>' + ignorados + "</b></div>" +
+    '<p class="small mt">Desmarque o que não quiser trazer. Eventos de dia inteiro vêm desmarcados ' +
+    "porque costumam ser feriado ou lembrete; se marcar, entram às 9h. Nada grava até você confirmar.</p>" +
+    '<div class="row"><button class="btn btn-soft" id="imp-all">Marcar todos</button>' +
+    '<button class="btn btn-soft" id="imp-none">Desmarcar todos</button></div></div>' +
+    '<div class="imp-list">' +
+    plan.items.map((it, i) =>
+      '<label class="imp-item' + (it.duplicado ? " dup" : "") + '">' +
+      '<input type="checkbox" data-imp="' + i + '"' +
+      (it.selecionado ? " checked" : "") + (it.duplicado ? " disabled" : "") + ">" +
+      '<span class="imp-body"><b>' + esc(it.nome) + "</b>" +
+      (it.nomeIncerto ? ' <span class="chip warn">conferir nome</span>' : "") +
+      (it.valorIncerto ? ' <span class="chip warn">conferir valor</span>' : "") +
+      (it.allDay ? ' <span class="chip">dia inteiro</span>' : "") +
+      (it.duplicado ? ' <span class="chip">duplicado</span>' : "") +
+      (it.passado ? ' <span class="chip">histórico</span>' : "") +
+      '<small>' + esc(fmtDate(it.inicio)) + " · " +
+      (it.allDay ? "dia inteiro" : esc(fmtTime(it.inicio))) +
+      (it.tecnica ? " · " + esc(it.tecnica) : "") +
+      (it.valor ? " · " + esc(fmtMoney(it.valor)) : "") +
+      (it.whatsapp ? " · " + esc(it.whatsapp) : "") +
+      "</small></span></label>").join("") +
+    "</div>" +
+    '<div id="imp-progress"></div>' +
+    '<div class="row"><button class="btn btn-primary" id="imp-confirm"></button></div>' +
+    '<div class="row"><button class="btn btn-ghost" id="imp-cancel">Cancelar</button></div>';
+  $("#imp-preview").innerHTML = html;
+  const updateBtn = () => {
+    const n = document.querySelectorAll("[data-imp]:checked").length;
+    const b = $("#imp-confirm");
+    b.textContent = n ? "Importar " + n + (n === 1 ? " atendimento" : " atendimentos")
+      : "Nada selecionado para importar";
+    b.disabled = !n;
+  };
+  document.querySelectorAll("[data-imp]").forEach((cb) => { cb.onchange = updateBtn; });
+  $("#imp-all").onclick = () => {
+    document.querySelectorAll("[data-imp]:not(:disabled)").forEach((cb) => { cb.checked = true; });
+    updateBtn();
+  };
+  $("#imp-none").onclick = () => {
+    document.querySelectorAll("[data-imp]").forEach((cb) => { cb.checked = false; });
+    updateBtn();
+  };
+  $("#imp-cancel").onclick = closeModal;
+  $("#imp-confirm").onclick = runImport;
+  updateBtn();
+}
+async function runImport() {
+  if (state.busy || !importState || !importState.plan) return;
+  const items = importState.plan.items.filter((it, i) => {
+    const cb = document.querySelector('[data-imp="' + i + '"]');
+    return cb && cb.checked && !it.duplicado;
+  });
+  if (!items.length) return;
+  state.busy = true;
+  const btn = $("#imp-confirm"), prog = $("#imp-progress");
+  btn.disabled = true;
+  const setProg = (msg, pct) => {
+    prog.innerHTML = '<p class="small mt">' + esc(msg) + "</p>" +
+      '<div class="imp-bar"><div style="width:' + Math.max(0, Math.min(100, pct)) + '%"></div></div>';
+  };
+  let clientesCriadas = 0, importados = 0, pulados = 0;
+  try {
+    // 1) clientes que faltam (sem sobrescrever ficha de quem já existe)
+    const byNorm = new Map(state.clientes.map((c) => [window.IcsImport.norm(c.nome), c]));
+    const novas = new Map();
+    items.forEach((it) => {
+      const key = window.IcsImport.norm(it.nome);
+      if (byNorm.has(key)) return;
+      if (!novas.has(key)) novas.set(key, { nome: it.nome, whatsapp: "", tecnica: "", ultima: null });
+      const n = novas.get(key);
+      if (!n.whatsapp && it.whatsapp) n.whatsapp = it.whatsapp;
+      if (!n.tecnica && it.tecnica) n.tecnica = it.tecnica;
+      if (it.passado && (!n.ultima || it.inicio > n.ultima)) n.ultima = it.inicio;
+    });
+    const novasList = Array.from(novas.values());
+    for (let i = 0; i < novasList.length; i += 50) {
+      setProg("Criando clientes… " + Math.min(i + 50, novasList.length) + " de " + novasList.length,
+        novasList.length ? (i / (novasList.length + items.length)) * 100 : 0);
+      const batch = novasList.slice(i, i + 50).map((n) => ({
+        designer_id: state.user.id, nome: n.nome.slice(0, 120),
+        whatsapp: n.whatsapp || null,
+        tecnica_padrao: n.tecnica || null,
+        ultima_visita_em: n.ultima ? n.ultima.toISOString() : null,
+      }));
+      const created = await api("clientes", { method: "POST", body: batch });
+      created.forEach((c) => byNorm.set(window.IcsImport.norm(c.nome), c));
+      clientesCriadas += created.length;
+    }
+    // 2) atendimentos em lotes; conflito pula só aquele item
+    const rows = items.map((it) => {
+      const cliente = byNorm.get(window.IcsImport.norm(it.nome));
+      let inicio = new Date(it.inicio), fim = new Date(it.fim);
+      if (it.allDay) { inicio.setHours(9, 0, 0, 0); fim = new Date(inicio.getTime() + 3600000); }
+      if (!(fim > inicio)) fim = new Date(inicio.getTime() + 3600000);
+      if (fim - inicio > 12 * 3600000) fim = new Date(inicio.getTime() + 2 * 3600000);
+      return {
+        designer_id: state.user.id, cliente_id: cliente.id, tipo: "atendimento",
+        servico: it.tecnica || "Atendimento importado do Google Agenda",
+        tecnica: it.tecnica || null,
+        inicio: inicio.toISOString(), fim: fim.toISOString(),
+        valor: it.valor || 0,
+        status: inicio < new Date() ? "finalizado" : "agendado",
+      };
+    });
+    for (let i = 0; i < rows.length; i += 50) {
+      const batch = rows.slice(i, i + 50);
+      setProg("Importando atendimentos… " + Math.min(i + 50, rows.length) + " de " + rows.length,
+        ((novasList.length + i) / (novasList.length + rows.length)) * 100);
+      try {
+        const created = await api("agendamentos", { method: "POST", body: batch });
+        importados += created.length;
+      } catch (batchErr) {
+        for (const row of batch) {
+          try { await api("agendamentos", { method: "POST", body: row }); importados++; }
+          catch (e) { pulados++; }
+        }
+      }
+    }
+    setProg("Pronto!", 100);
+    await loadAll(); render();
+    $("#imp-preview").innerHTML =
+      '<div class="card"><h3>Importação concluída 🌸</h3>' +
+      '<div class="kv"><span>Clientes criadas</span><b>' + clientesCriadas + "</b></div>" +
+      '<div class="kv"><span>Atendimentos importados</span><b>' + importados + "</b></div>" +
+      '<div class="kv"><span>Duplicados/conflitos pulados</span><b>' + pulados + "</b></div>" +
+      '<p class="small mt">Sua Google Agenda continua do mesmo jeito: nada foi apagado nem alterado lá.</p>' +
+      '<div class="row"><button class="btn btn-primary" id="imp-done">Ver minha agenda</button></div></div>';
+    $("#imp-done").onclick = closeModal;
+    toast("Importação concluída: " + importados + " atendimentos.");
+  } catch (e) {
+    prog.innerHTML = '<div class="alert bad">' + esc(friendlyError(e)) +
+      "<br>Até aqui: " + clientesCriadas + " clientes criadas, " + importados +
+      " atendimentos importados. Você pode importar de novo: o que já entrou é reconhecido como duplicado e pulado.</div>";
+    btn.disabled = false;
+    try { await loadAll(); render(); } catch (e2) { /* mantém a prévia */ }
+  } finally { state.busy = false; }
 }
 
 /* ---------- exemplos rotulados ---------- */
