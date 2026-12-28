@@ -14,7 +14,8 @@ const state = {
   session: null, user: null, designer: null, config: null,
   clientes: [], agendamentos: [], atendimentos: [], recusas: [],
   view: "hoje", day: startOfDay(new Date()), search: "", agendaMode: "semana",
-  link: { ready: null, liberados: [], pedidos: [] },
+  link: { ready: null, liberados: [], pedidos: [], convites: [], convitesReady: null },
+  novoConvite: null,
   loading: true, error: "", loginError: "", busy: false,
 };
 
@@ -136,6 +137,8 @@ function friendlyError(err) {
   const m = String((err && err.message) || err || "");
   if (/missing OAuth secret|Unsupported provider/i.test(m))
     return "O login com o Google ainda não está completo no servidor: falta salvar a chave secreta do Google no Supabase (Authentication → Sign In / Providers → Google → Client Secret → Save). Avise o dono do programa.";
+  if (/convites_agendamento/i.test(m))
+    return "O link de uso único ainda não foi ativado no banco. O dono precisa rodar de novo o arquivo link-agendamento.sql no SQL Editor do Supabase. O link permanente continua normal.";
   if (/horarios_liberados|pedidos_agendamento|link_token|link_ativo|estudio_nome|servicos/i.test(m))
     return "O link de agendamento ainda não foi ativado no banco. O dono precisa rodar uma vez o arquivo link-agendamento.sql no SQL Editor do Supabase. O resto do programa continua normal.";
   if (/suporte_mensagens|PGRST205|42P01|relation .* does not exist|Could not find the table/i.test(m))
@@ -225,7 +228,8 @@ async function signOut() {
   saveSession(null);
   state.user = null; state.designer = null; state.config = null;
   state.clientes = []; state.agendamentos = []; state.atendimentos = []; state.recusas = [];
-  state.link = { ready: null, liberados: [], pedidos: [] };
+  state.link = { ready: null, liberados: [], pedidos: [], convites: [], convitesReady: null };
+  state.novoConvite = null;
   render();
 }
 async function fetchUser() {
@@ -305,10 +309,11 @@ async function loadLinkData() {
       api("pedidos_agendamento?designer_id=eq." + q(uid) +
         "&deleted_at=is.null&order=created_at.desc&limit=500&select=*"),
     ]);
-    state.link = { ready: true, liberados, pedidos };
+    state.link = { ready: true, liberados, pedidos, convites: [], convitesReady: null };
+    await loadConvites();
     await syncLinkProfile();
   } catch (e) {
-    state.link = { ready: false, liberados: [], pedidos: [] };
+    state.link = { ready: false, liberados: [], pedidos: [], convites: [], convitesReady: null };
   }
 }
 /* Preços e nome do estúdio moram neste aparelho; para a página
@@ -331,15 +336,46 @@ async function syncLinkProfile() {
     }
   } catch (e) { /* espelho é opcional; não trava o programa */ }
 }
+/* Convites de uso único carregam separados: se o SQL novo ainda
+   não rodou, só essa parte avisa; o link permanente segue normal. */
+async function loadConvites() {
+  try {
+    state.link.convites = await api("convites_agendamento?designer_id=eq." +
+      q(state.user.id) + "&order=created_at.desc&limit=30&select=*");
+    state.link.convitesReady = true;
+  } catch (e) {
+    state.link.convites = [];
+    state.link.convitesReady = false;
+  }
+}
 function pendingPedidos() {
   return (state.link.pedidos || []).filter((p) =>
     p.status === "pendente" || p.status === "troca_perguntando");
 }
-function publicLinkUrl() {
-  const token = state.designer && state.designer.link_token;
+function agendarUrl(token) {
   if (!token) return "";
   return location.origin + location.pathname.replace(/[^/]*$/, "") +
     "agendar.html?d=" + encodeURIComponent(token);
+}
+function publicLinkUrl() {
+  return agendarUrl(state.designer && state.designer.link_token);
+}
+function conviteUrl(convite) {
+  return agendarUrl(convite && convite.token);
+}
+/* Estado do convite para a lista: aguardando / usado / vencido /
+   cancelado. Abrir o link não muda nada: só o envio queima. */
+function conviteEstado(c, agora) {
+  if (!c) return "cancelado";
+  if (c.deleted_at) return "cancelado";
+  if (c.usado_em) return "usado";
+  if (new Date(c.expira_em) <= (agora || new Date())) return "vencido";
+  return "aguardando";
+}
+function msgConviteWhats(url) {
+  return "Oi! 💖 Separei um link para você escolher seu horário:\n" + url +
+    "\nEle vale por 24 horas e é de uso único, tá? Depois que você " +
+    "enviar o pedido, ele fecha. 💅";
 }
 async function reload() {
   try { await loadAll(); state.error = ""; }
@@ -2560,6 +2596,53 @@ function trocaOpcoes(alvo) {
 function pedidoQuando(p) {
   return fmtDate(p.inicio_desejado) + " às " + fmtTime(p.inicio_desejado);
 }
+/* Link de uso único: convite por cliente, vale 24h e morre quando
+   ela envia o pedido. Assim ela não fica abrindo o mesmo link
+   toda hora vigiando a agenda. */
+function convitesHtml() {
+  const prontos = state.link.convitesReady !== false;
+  const novo = state.novoConvite;
+  const novoUrl = novo ? conviteUrl(novo) : "";
+  const recentes = (state.link.convites || []).slice(0, 5);
+  const rotulo = { aguardando: "aguardando", usado: "usado",
+    vencido: "vencido", cancelado: "cancelado" };
+  const classe = { aguardando: "salmon", usado: "ok",
+    vencido: "warn", cancelado: "bad" };
+  return '<h3 class="sec2">Link de uso único</h3>' +
+    '<p class="small">Para mandar para uma cliente específica: vale ' +
+    "<b>24 horas</b> e fecha sozinho depois que ela envia o pedido. " +
+    "Ela não consegue abrir de novo para ficar vigiando sua agenda.</p>" +
+    (prontos ? "" :
+      '<div class="alert">Para ativar o link de uso único, o dono do ' +
+      "programa precisa rodar de novo o arquivo <b>link-agendamento.sql</b> " +
+      "no SQL Editor do Supabase. O link permanente acima continua normal.</div>") +
+    '<div class="row"><button class="btn btn-primary" id="convite-gerar">' +
+    "Gerar link de uso único</button></div>" +
+    (novoUrl
+      ? '<p class="link-url">' + esc(novoUrl) + "</p>" +
+        '<div class="row"><button class="btn btn-soft" id="convite-copy">' +
+        "Copiar link de uso único</button></div>" +
+        '<div class="row"><button class="btn btn-soft" id="convite-wa">' +
+        "Enviar pelo WhatsApp</button></div>"
+      : "") +
+    (recentes.length
+      ? recentes.map((c) => {
+          const estado = conviteEstado(c);
+          return '<div class="kv"><span>Convite de ' + esc(fmtDate(c.created_at)) +
+            " às " + esc(fmtTime(c.created_at)) +
+            ' <span class="chip ' + classe[estado] + '">' + rotulo[estado] +
+            "</span>" +
+            (estado === "aguardando"
+              ? '<br><small>vence ' + esc(fmtDate(c.expira_em)) + " às " +
+                esc(fmtTime(c.expira_em)) + "</small>" : "") +
+            "</span>" +
+            (estado === "aguardando"
+              ? '<button class="btn btn-ghost" data-convite-del="' + c.id +
+                '">Cancelar</button>' : "") +
+            "</div>";
+        }).join("")
+      : "");
+}
 function linkHtml() {
   const head = '<h2 class="sec">Link de agendamento</h2>';
   if (!state.link.ready) {
@@ -2589,6 +2672,7 @@ function linkHtml() {
     '<div class="row"><button class="btn btn-soft" id="link-toggle">' +
     (ativo ? "Pausar o link" : "Ativar o link") + "</button></div>" +
     (ativo ? "" : '<p class="small">Link pausado: quem abrir vê que ele não está ativo.</p>') +
+    convitesHtml() +
     "<h3 class=\"sec2\">Liberar horários</h3>" +
     '<label class="f" for="lib-data">Dia</label>' +
     '<input class="f" type="date" id="lib-data" value="' + dateVal + '">' +
@@ -2692,6 +2776,45 @@ function bindLink() {
       { method: "PATCH", body: { link_ativo: !ativo } });
     if (!updated.length) throw new Error("Não consegui mudar o link. Atualize e tente de novo.");
   }, "Link atualizado.");
+  const gerar = $("#convite-gerar");
+  if (gerar) gerar.onclick = () => {
+    if (state.link.convitesReady === false) {
+      toast("O link de uso único ainda não foi ativado no banco. " +
+        "O dono precisa rodar de novo o link-agendamento.sql no Supabase.");
+      return;
+    }
+    act(async () => {
+      const created = await api("convites_agendamento", {
+        method: "POST", body: { designer_id: state.user.id },
+      });
+      state.novoConvite = created[0] || null;
+      if (!state.novoConvite) throw new Error("Não consegui gerar o link. Tente de novo.");
+    }, "Link de uso único gerado. Vale por 24 horas. 🌸");
+  };
+  const conviteCopy = $("#convite-copy");
+  if (conviteCopy) conviteCopy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(conviteUrl(state.novoConvite));
+      toast("Link de uso único copiado. Cole no WhatsApp da cliente. 🌸");
+    } catch (e) { toast("Não consegui copiar. Segure o link e copie manualmente."); }
+  };
+  const conviteWa = $("#convite-wa");
+  if (conviteWa) conviteWa.onclick = () => {
+    const url = conviteUrl(state.novoConvite);
+    if (!url) return;
+    const opened = window.open(
+      "https://api.whatsapp.com/send?text=" +
+        encodeURIComponent(msgConviteWhats(url)), "_blank", "noopener");
+    if (!opened) toast("O navegador bloqueou a abertura. Copie o link e cole no WhatsApp.");
+  };
+  document.querySelectorAll("[data-convite-del]").forEach((b) => {
+    b.onclick = () => act(async () => {
+      await api("convites_agendamento?id=eq." + q(b.dataset.conviteDel),
+        { method: "PATCH", body: { deleted_at: new Date().toISOString() } });
+      if (state.novoConvite && state.novoConvite.id === b.dataset.conviteDel)
+        state.novoConvite = null;
+    }, "Convite cancelado. Aquele link não abre mais.");
+  });
   const add = $("#lib-add");
   if (add) add.onclick = () => act(async () => {
     const dia = $("#lib-data").value;

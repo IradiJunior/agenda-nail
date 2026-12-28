@@ -89,8 +89,27 @@ function daySegments(data, day) {
   return segs;
 }
 
+/* Link de uso único morto (usado/vencido/cancelado): tela amigável,
+   sem agenda nenhuma. Null para qualquer outro erro. */
+function mensagemConviteMorto(erro, nome) {
+  const quem = String(nome || "").trim() || "profissional";
+  if (erro === "convite_usado")
+    return { titulo: "Esse link já foi usado 💅",
+      texto: "Ele era de uso único e já fechou. Peça um novo para a " +
+        quem + " pelo WhatsApp." };
+  if (erro === "convite_vencido")
+    return { titulo: "Esse link venceu 💅",
+      texto: "Ele valia por 24 horas. Peça um novo para a " +
+        quem + " pelo WhatsApp." };
+  if (erro === "convite_cancelado")
+    return { titulo: "Esse link foi cancelado 💅",
+      texto: "Peça um novo para a " + quem + " pelo WhatsApp." };
+  return null;
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { freeSlots, daySegments, slotBlocked, workWindow, fmtTime };
+  module.exports = { freeSlots, daySegments, slotBlocked, workWindow, fmtTime,
+    mensagemConviteMorto };
 }
 
 /* ---------------- página (só no navegador) ---------------- */
@@ -128,9 +147,21 @@ if (typeof document !== "undefined") {
     troca_ja_pedida: "Você já pediu troca para esse horário. A profissional vai te responder no WhatsApp.",
     muitos_pedidos: "Você já fez vários pedidos. Aguarde a resposta da profissional no WhatsApp.",
     servico_invalido: "Escolha um serviço da lista, por favor.",
+    convite_usado: "Esse link já foi usado. Peça um novo para a profissional pelo WhatsApp.",
+    convite_vencido: "Esse link venceu. Peça um novo para a profissional pelo WhatsApp.",
+    convite_cancelado: "Esse link foi cancelado. Peça um novo para a profissional pelo WhatsApp.",
     servico_nao_cabe: "Esse serviço é mais longo que esse horário e bate no próximo atendimento. Escolha um serviço mais curto ou outro horário.",
   };
 
+  function renderConviteMorto(erro, nome) {
+    const m = mensagemConviteMorto(erro, nome);
+    if (!m) return false;
+    $("#app").innerHTML = '<section class="login"><div class="flower">✿</div>' +
+      "<h1>" + esc(m.titulo) + "</h1>" +
+      '<p class="sub">' + esc(m.texto) + "</p></section>";
+    window.scrollTo(0, 0);
+    return true;
+  }
   function dayLabel(d) {
     return d.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit" });
   }
@@ -240,11 +271,18 @@ if (typeof document !== "undefined") {
         if (pub.choice.tipo === "troca") body.p_inicio_alvo = new Date(pub.choice.inicio).toISOString();
         else body.p_inicio = new Date(pub.choice.inicio).toISOString();
         const res = await rpc(fn, body);
-        if (res && res.erro) throw new Error(res.erro);
+        if (res && res.erro) {
+          if (renderConviteMorto(res.erro, res.nome || (pub.data && pub.data.nome)))
+            return;
+          throw new Error(res.erro);
+        }
         $("#app").innerHTML = '<section class="login"><div class="flower">✿</div>' +
           "<h1>Pedido enviado! 🌸</h1>" +
           '<p class="sub">Obrigada, ' + esc(nome.split(/\s+/)[0]) + ". A profissional vai " +
-          "confirmar pelo seu WhatsApp. Se precisar mudar algo, é só chamar por lá.</p></section>";
+          "confirmar pelo seu WhatsApp. Se precisar mudar algo, é só chamar por lá." +
+          (pub.data && pub.data.uso_unico
+            ? " Este link era de uso único e já fechou. 💅" : "") +
+          "</p></section>";
         window.scrollTo(0, 0);
       } catch (e) {
         const msg = ERROS[e.message] ||
@@ -268,6 +306,7 @@ if (typeof document !== "undefined") {
     }
     try {
       const data = await rpc("publico_agenda", { p_token: token });
+      if (data && data.erro && renderConviteMorto(data.erro, data.nome)) return;
       if (!data || data.erro) throw new Error((data && data.erro) || "link_invalido");
       pub.data = data;
       pub.service = data.servicos[0];
