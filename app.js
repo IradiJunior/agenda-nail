@@ -153,6 +153,12 @@ function friendlyError(err) {
     return "Sua sessão expirou. Entre de novo com o Google.";
   if (/Failed to fetch|NetworkError/i.test(m))
     return "Sem conexão com o servidor agora. Confira a internet e tente de novo.";
+  /* Erro cru do banco/servidor nunca aparece para a designer:
+     detalhe técnico só no console. */
+  if (/violates|constraint|relation |column |duplicate key|syntax error|invalid input|PGRST|HTTP \d|23\d{3}|22P02|42P01|42501/i.test(m)) {
+    console.error("[agenda] erro técnico:", m);
+    return "Algo não deu certo aqui. Tenta de novo 💅";
+  }
   return m || "Algo não deu certo. Tente de novo.";
 }
 
@@ -553,7 +559,7 @@ function openModal(html) {
   $("#modal-back").addEventListener("click", (e) => { if (e.target.id === "modal-back") closeModal(); });
 }
 function closeModal() { $("#modal-root").innerHTML = ""; }
-async function act(fn, okMsg) {
+async function act(fn, okMsg, errMsg) {
   if (state.busy) return;
   state.busy = true;
   try {
@@ -561,7 +567,8 @@ async function act(fn, okMsg) {
     if (okMsg) toast(okMsg);
     await reload();
   } catch (e) {
-    toast(friendlyError(e));
+    console.error("[agenda]", e);
+    toast(errMsg || friendlyError(e));
   } finally { state.busy = false; }
 }
 /* Mensagem pronta e editável. O botão abre a conversa no WhatsApp com o
@@ -2060,19 +2067,36 @@ function pedidosPendentesDaCliente(cliente) {
 }
 async function excluirCliente(cliente) {
   const now = new Date().toISOString();
-  // Pedidos pendentes de troca envolvendo ela: recusar sem travar a exclusão.
+  /* Ordem segura: primeiro os horários futuros e a cliente; os pedidos
+     pendentes só são recusados depois que a exclusão deu certo. Se algo
+     falhar no meio, a cliente continua na lista com os horários dela.
+     Status "desmarcou" é o mesmo do botão Desmarcou (o banco não aceita
+     "cancelado": check agendamentos_status_check). */
+  const futuros = futureApptsOf(cliente.id);
+  const cancelados = await api("agendamentos?cliente_id=eq." + q(cliente.id) +
+    "&deleted_at=is.null&status=in.(agendado,confirmado)&inicio=gte." + q(now),
+    { method: "PATCH", body: { status: "desmarcou", deleted_at: now } });
+  try {
+    await api("clientes?id=eq." + q(cliente.id),
+      { method: "PATCH", body: { deleted_at: now } });
+  } catch (e) {
+    // Volta os horários para como estavam: nada fica pela metade.
+    for (const a of (cancelados && cancelados.length ? cancelados : futuros)) {
+      const original = futuros.find((f) => f.id === a.id);
+      try {
+        await api("agendamentos?id=eq." + q(a.id), { method: "PATCH",
+          body: { status: (original && original.status) || "agendado", deleted_at: null } });
+      } catch (e2) { console.error("[agenda] rollback exclusão:", e2); }
+    }
+    throw e;
+  }
+  // Exclusão feita: agora sim recusa pedidos pendentes envolvendo ela.
   for (const p of pedidosPendentesDaCliente(cliente)) {
     try {
       await api("pedidos_agendamento?id=eq." + q(p.id),
         { method: "PATCH", body: { status: "recusado" } });
-    } catch (e) { /* link pode não estar ativado; segue a exclusão */ }
+    } catch (e) { /* link pode não estar ativado; exclusão já concluída */ }
   }
-  // Só os horários futuros saem; o passado fica preservado.
-  await api("agendamentos?cliente_id=eq." + q(cliente.id) +
-    "&deleted_at=is.null&inicio=gte." + q(now),
-    { method: "PATCH", body: { status: "cancelado", deleted_at: now } });
-  await api("clientes?id=eq." + q(cliente.id),
-    { method: "PATCH", body: { deleted_at: now } });
 }
 function openExcluirCliente(cliente) {
   const futuros = futureApptsOf(cliente.id).length;
@@ -2092,7 +2116,7 @@ function openExcluirCliente(cliente) {
     await excluirCliente(cliente);
     closeModal();
     state.view = "clientes";
-  }, "Cliente excluída.");
+  }, "Cliente excluída.", "Não consegui excluir agora, tenta de novo 💅");
 }
 function openClientDetail(id) {
   const c = clienteById(id);
