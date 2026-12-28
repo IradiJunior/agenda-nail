@@ -131,4 +131,66 @@ textarea.f{min-height:120px;resize:vertical}
 .support-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
 .support-text{white-space:pre-wrap;word-break:break-word;margin:8px 0 6px;font-size:15px}
 .support-actions{margin:-2px 0 14px}
-</style>
+
+/* ---------- agenda: grade semanal visual ---------- */
+body.wide{max-width:1180px}
+.agenda-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:14px 0}
+.agenda-nav{display:flex;align-items:center;gap:8px;min-width:0}
+.tool-btn{height:44px;min-width:44px;padding:0 14px;border-radius:999px;background:#fff;border:1px solid var(--line);font-size:19px;font-weight:700;box-shadow:0 2px 10px rgba(180,120,100,.06)}
+.tool-btn.wide-btn{font-size:14px}
+.tool-btn:active,.segmented button:active{transform:scale(.97)}
+.agenda-label{font-weight:800;font-size:17px;margin-left:4px;white-space:nowrap}
+.agenda-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.segmented{display:flex;background:#fff;border:1px solid var(--line);border-radius:999px;padding:4px;box-shadow:0 2px 10px rgba(180,120,100,.06)}
+.segmented button{height:38px;padding:0 18px;border-radius:999px;font-weight:700;color:var(--muted)}
+.segmented button.on{background:var(--salmon);color:#fff}
+.btn.agenda-new{width:auto;padding:12px 20px}
+.week-wrap{overflow-x:auto;background:#fff;border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow);-webkit-overflow-scrolling:touch}
+.week-grid{min-width:920px}
+.week-head{display:grid;grid-template-columns:54px repeat(7,1fr);border-bottom:1px solid var(--line);background:#fffdfb}
+.week-corner{border-right:1px solid var(--line)}
+.week-day-head{padding:10px 4px 9px;text-align:center;color:var(--muted);border-left:1px solid var(--line)}
+.week-day-head:first-of-type{border-left:none}
+.week-day-head span{display:block;font-size:11px;font-weight:800;letter-spacing:.08em}
+.week-day-head b{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;margin-top:3px;border-radius:50%;font-size:19px;color:var(--ink)}
+.week-day-head.today span{color:var(--salmon-dark)}
+.week-day-head b.today-dot{background:var(--salmon-dark);color:#fff}
+.week-body{display:grid;grid-template-columns:54px repeat(7,1fr)}
+.week-gutter{position:relative;border-right:1px solid var(--line);background:#fffdfb}
+.week-hour-label{position:absolute;right:8px;transform:translateY(-50%);font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.week-col{position:relative;border-left:1px solid var(--line);cursor:pointer;
+  background-image:linear-gradient(to bottom,var(--line) 1px,transparent 1px),
+    linear-gradient(to bottom,rgba(239,224,216,.55) 1px,transparent 1px);
+  background-size:100% 56px,100% 28px}
+.week-body .week-col:nth-child(2){border-left:none}
+.week-col.weekend{background-color:#fdf9f6}
+.week-col.today{background-color:var(--salmon-soft)}
+.week-block{position:absolute;z-index:2;display:flex;flex-direction:column;align-items:flex-start;gap:1px;
+  padding:6px 8px;border-radius:11px;text-align:left;overflow:hidden;color:#fff;
+  background:linear-gradient(160deg,#eda08e,#dd7f68);box-shadow:0 4px 14px rgba(190,105,80,.28);
+  font-size:13px;line-height:1.25;transition:box-shadow .12s,transform .12s}
+.week-block b{font-size:13.5px;font-weight:800;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.week-block span{font-size:11.5px;opacity:.95;font-variant-numeric:tabular-nums;white-space:nowrap}
+.week-block small{font-size:11px;opacity:.9;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.week-block:hover{box-shadow:0 7px 20px rgba(190,105,80,.38)}
+.week-block:focus-visible,.tool-btn:focus-visible,.segmented button:focus-visible,.week-day-head:focus-visible{outline:3px solid rgba(217,138,122,.45);outline-offset:2px}
+.week-block.movable{cursor:grab}
+.week-block.dragging{z-index:9;cursor:grabbing;opacity:.92;box-shadow:0 14px 34px rgba(160,80,60,.4);transition:none}
+.week-block.st-confirmado{background:linear-gradient(160deg,#d98a7a,#c96a57)}
+.week-block.st-finalizado{background:linear-gradient(160deg,#9db8a6,#7ea48d);box-shadow:none}
+.week-block.st-desmarcou,.week-block.st-faltou{background:#f3e2dc;color:#a06a5e;box-shadow:none;opacity:.65}
+.week-block.st-desmarcou b,.week-block.st-faltou b{text-decoration:line-through}
+.week-block.st-remarcar{background:linear-gradient(160deg,#e5b97e,#d9a45c)}
+.now-line{position:absolute;left:0;right:0;height:2px;background:#d9534f;z-index:3;pointer-events:none}
+.now-line::before{content:"";position:absolute;left:-5px;top:-4px;width:10px;height:10px;border-radius:50%;background:#d9534f}
+.week-hint{color:var(--muted);font-size:13px;margin:12px 2px 0}
+.week-hint kbd{background:#fff;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;padding:1px 6px;font-family:inherit;font-size:12px}
+@media(max-width:640px){
+  body.wide{padding:0 10px 96px}
+  .agenda-label{font-size:15px;white-space:normal}
+  .agenda-actions{width:100%}
+  .segmented{flex:1}
+  .segmented button{flex:1}
+  .btn.agenda-new{flex:1}
+  .week-hint.keys{display:none}
+}

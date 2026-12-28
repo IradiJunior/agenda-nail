@@ -13,7 +13,7 @@ const DISMISS_KEY = "agenda-nail-encaixe-dispensados";
 const state = {
   session: null, user: null, designer: null, config: null,
   clientes: [], agendamentos: [], atendimentos: [], recusas: [],
-  view: "hoje", day: startOfDay(new Date()), search: "",
+  view: "hoje", day: startOfDay(new Date()), search: "", agendaMode: "semana",
   loading: true, error: "", loginError: "", busy: false,
 };
 
@@ -436,6 +436,8 @@ function openSlots() {
 /* ---------------- telas ---------------- */
 function render() {
   const root = $("#app");
+  document.body.classList.toggle("wide",
+    Boolean(state.user) && state.view === "agenda" && state.agendaMode === "semana");
   if (state.loading) {
     root.innerHTML = '<div class="boot"><div class="boot-flower">✿</div><p>Carregando sua agenda…</p></div>';
     return;
@@ -961,13 +963,164 @@ function openReschedule(id) {
   if (msgBtn) msgBtn.onclick = () => openMessage("Opções de horário", c, msgRemarcar(c, options));
 }
 
-/* ---------- Agenda ---------- */
+/* ---------- Agenda: grade semanal visual + lista do dia ---------- */
+const WEEK_HOUR_PX = 56;
+function startOfWeek(day) {
+  const x = startOfDay(day);
+  x.setDate(x.getDate() - x.getDay());
+  return x;
+}
+function weekDays(day) {
+  const start = startOfWeek(day);
+  return Array.from({ length: 7 }, (_, i) => addDays(start, i));
+}
+function fmtWeekLabel(days) {
+  const a = days[0], b = days[6];
+  const mes = (d) => d.toLocaleDateString("pt-BR", { month: "short" }).replace(".", "");
+  if (a.getMonth() === b.getMonth())
+    return a.getDate() + " – " + b.getDate() + " de " +
+      a.toLocaleDateString("pt-BR", { month: "long" }) + " de " + b.getFullYear();
+  return a.getDate() + " " + mes(a) + " – " + b.getDate() + " " + mes(b) + " " + b.getFullYear();
+}
+/* Faixa de horas da grade: horário de trabalho, esticada para caber
+   qualquer atendimento da semana fora dele (ex.: 07:00 ou até 20:30). */
+function weekHourRange(days) {
+  const cfg = state.config || {};
+  let startHour = Number(String(cfg.horario_inicio || "08:00").split(":")[0]);
+  let endHour = Number(String(cfg.horario_fim || "19:00").split(":")[0]);
+  if (!Number.isFinite(startHour)) startHour = 8;
+  if (!Number.isFinite(endHour)) endHour = 19;
+  const weekStart = days[0].getTime(), weekEnd = addDays(days[6], 1).getTime();
+  state.agendamentos.forEach((a) => {
+    const ini = new Date(a.inicio), fim = new Date(a.fim);
+    if (fim.getTime() <= weekStart || ini.getTime() >= weekEnd) return;
+    startHour = Math.min(startHour, ini.getHours());
+    endHour = Math.max(endHour, fim.getHours() + (fim.getMinutes() > 0 ? 1 : 0));
+  });
+  startHour = Math.max(0, Math.min(22, startHour));
+  endHour = Math.max(startHour + 4, Math.min(24, endHour));
+  return { startHour, endHour };
+}
+/* Divide atendimentos sobrepostos do mesmo dia em colunas lado a lado. */
+function layoutDayAppts(list) {
+  const sorted = list.slice().sort((a, b) => new Date(a.inicio) - new Date(b.inicio));
+  const layout = {};
+  let cluster = [], clusterEnd = 0;
+  const flush = () => {
+    const laneEnds = [];
+    cluster.forEach((a) => {
+      const ini = new Date(a.inicio).getTime(), fim = new Date(a.fim).getTime();
+      let lane = laneEnds.findIndex((end) => end <= ini);
+      if (lane < 0) { lane = laneEnds.length; laneEnds.push(fim); }
+      else laneEnds[lane] = fim;
+      layout[a.id] = { lane, lanes: 1 };
+    });
+    cluster.forEach((a) => { layout[a.id].lanes = Math.max(1, laneEnds.length); });
+    cluster = []; clusterEnd = 0;
+  };
+  sorted.forEach((a) => {
+    const ini = new Date(a.inicio).getTime(), fim = new Date(a.fim).getTime();
+    if (cluster.length && ini >= clusterEnd) flush();
+    cluster.push(a);
+    clusterEnd = Math.max(clusterEnd, fim);
+  });
+  if (cluster.length) flush();
+  return layout;
+}
+function weekGridHtml() {
+  const days = weekDays(state.day);
+  const { startHour, endHour } = weekHourRange(days);
+  const height = (endHour - startHour) * WEEK_HOUR_PX;
+  const today = new Date();
+  const dow = ["DOM", "SEG", "TER", "QUA", "QUI", "SEX", "SÁB"];
+  let html = '<div class="week-wrap"><div class="week-grid" role="grid" aria-label="Agenda da semana">';
+  html += '<div class="week-head"><div class="week-corner"></div>' + days.map((d, i) =>
+    '<button class="week-day-head' + (sameDay(d, today) ? " today" : "") +
+    '" data-week-day="' + d.getTime() + '" title="Ver este dia em lista">' +
+    "<span>" + dow[i] + '</span><b class="' + (sameDay(d, today) ? "today-dot" : "") + '">' +
+    d.getDate() + "</b></button>").join("") + "</div>";
+  html += '<div class="week-body" id="week-body">';
+  html += '<div class="week-gutter" style="height:' + height + 'px">';
+  for (let h = startHour; h <= endHour; h++) {
+    html += '<span class="week-hour-label" style="top:' + ((h - startHour) * WEEK_HOUR_PX) +
+      'px">' + pad(h) + ":00</span>";
+  }
+  html += "</div>";
+  days.forEach((d) => {
+    const list = apptsOfDay(d);
+    const layout = layoutDayAppts(list);
+    const isToday = sameDay(d, today);
+    html += '<div class="week-col' + (isToday ? " today" : "") +
+      (d.getDay() === 0 || d.getDay() === 6 ? " weekend" : "") +
+      '" data-week-col="' + d.getTime() + '" style="height:' + height + 'px" ' +
+      'title="Toque num horário livre para agendar">';
+    if (isToday) {
+      const nowMin = today.getHours() * 60 + today.getMinutes();
+      if (nowMin >= startHour * 60 && nowMin <= endHour * 60) {
+        html += '<div class="now-line" style="top:' +
+          ((nowMin - startHour * 60) / 60 * WEEK_HOUR_PX) + 'px"></div>';
+      }
+    }
+    list.forEach((a) => {
+      const c = clienteById(a.cliente_id);
+      const ini = new Date(a.inicio), fim = new Date(a.fim);
+      const top = Math.max(0, (ini.getHours() * 60 + ini.getMinutes() - startHour * 60) / 60 * WEEK_HOUR_PX);
+      const blockH = Math.max(30, (fim - ini) / 60000 / 60 * WEEK_HOUR_PX - 3);
+      const lay = layout[a.id] || { lane: 0, lanes: 1 };
+      const left = "calc(" + (lay.lane * 100 / lay.lanes) + "% + 3px)";
+      const width = "calc(" + (100 / lay.lanes) + "% - 6px)";
+      const movable = ["agendado", "confirmado"].includes(a.status);
+      html += '<button class="week-block st-' + esc(a.status) + (movable ? " movable" : "") +
+        '" data-week-appt="' + a.id + '" style="top:' + top + "px;height:" + blockH +
+        "px;left:" + left + ";width:" + width + '" title="' +
+        esc((c ? c.nome : "Cliente") + " · " + fmtTime(ini) + "–" + fmtTime(fim)) + '">' +
+        '<b>' + esc(c ? c.nome : "Cliente") + "</b>" +
+        "<span>" + esc(fmtTime(ini) + " – " + fmtTime(fim)) + "</span>" +
+        (blockH >= 74 && (a.servico || a.tecnica)
+          ? "<small>" + esc(a.servico || a.tecnica) + "</small>" : "") +
+        "</button>";
+    });
+    html += "</div>";
+  });
+  html += "</div></div></div>";
+  const weekCount = days.reduce((s, d) => s + apptsOfDay(d).length, 0);
+  if (!weekCount)
+    html += '<div class="card empty"><div class="big">✿</div>' +
+      "<p>Nenhum atendimento nesta semana. Toque num horário livre da grade para agendar.</p></div>";
+  html += '<p class="week-hint">Toque num bloco para abrir a cliente. ' +
+    "No computador, arraste o bloco para outro dia ou horário. " +
+    "Toque num horário livre para agendar ali.</p>" +
+    '<p class="week-hint keys">Teclas: <kbd>←</kbd> <kbd>→</kbd> navegar · ' +
+    "<kbd>T</kbd> hoje · <kbd>N</kbd> novo horário · <kbd>S</kbd> semana · <kbd>D</kbd> dia</p>";
+  return html;
+}
+function agendaToolbarHtml() {
+  const semana = state.agendaMode === "semana";
+  const label = semana ? fmtWeekLabel(weekDays(state.day)) : fmtDate(state.day);
+  return '<div class="agenda-toolbar">' +
+    '<div class="agenda-nav">' +
+    '<button class="tool-btn" id="agenda-prev" aria-label="' +
+    (semana ? "Semana anterior" : "Dia anterior") + '">‹</button>' +
+    '<button class="tool-btn wide-btn" id="agenda-today">Hoje</button>' +
+    '<button class="tool-btn" id="agenda-next" aria-label="' +
+    (semana ? "Próxima semana" : "Próximo dia") + '">›</button>' +
+    '<div class="agenda-label">' + esc(label) + "</div></div>" +
+    '<div class="agenda-actions">' +
+    '<div class="segmented" role="tablist" aria-label="Modo da agenda">' +
+    '<button data-agenda-mode="semana" class="' + (semana ? "on" : "") + '">Semana</button>' +
+    '<button data-agenda-mode="dia" class="' + (!semana ? "on" : "") + '">Dia</button></div>' +
+    '<button class="btn btn-primary agenda-new" id="new-appt">+ Agendar</button>' +
+    "</div></div>";
+}
 function agendaHtml() {
+  let html = agendaToolbarHtml();
+  if (state.agendaMode === "semana") {
+    html += weekGridHtml();
+    return html;
+  }
   const list = apptsOfDay(state.day);
-  let html = dateNavHtml();
   html += list.length ? list.map(apptCard).join("")
     : '<div class="card empty"><div class="big">✿</div><p>Nenhum atendimento neste dia.</p></div>';
-  html += '<div class="row"><button class="btn btn-primary" id="new-appt">+ Agendar horário</button></div>';
   const upcoming = activeAppts()
     .filter((a) => new Date(a.inicio) > addDays(startOfDay(new Date()), 1))
     .sort((a, b) => new Date(a.inicio) - new Date(b.inicio)).slice(0, 10);
@@ -981,13 +1134,155 @@ function agendaHtml() {
   }
   return html;
 }
-function bindAgenda() {
-  bindDateNav(); bindApptActions();
-  const na = $("#new-appt"); if (na) na.onclick = () => openApptForm(null);
+let suppressWeekClickUntil = 0;
+function openWeekAppt(id) {
+  const a = state.agendamentos.find((x) => x.id === id);
+  if (!a) return;
+  const c = clienteById(a.cliente_id);
+  openModal(
+    "<h2>" + esc(c ? c.nome : "Cliente") + "</h2>" +
+    '<p class="sub">' + esc(fmtDateLong(a.inicio)) + " · " +
+    esc(fmtTime(a.inicio) + " – " + fmtTime(a.fim)) + "</p>" +
+    apptCard(a) +
+    '<p class="small">Para mover: no computador, arraste o bloco na grade. ' +
+    "No celular, use o botão Remarcar.</p>"
+  );
+  bindApptActions();
+  document.querySelectorAll(".modal [data-iniciar], .modal [data-status], .modal [data-finalizar]")
+    .forEach((b) => b.addEventListener("click", () => closeModal()));
 }
-function openApptForm(clienteId) {
+function moveApptTo(appt, newStart) {
+  const dur = new Date(appt.fim) - new Date(appt.inicio);
+  const newEnd = new Date(newStart.getTime() + dur);
+  const respiro = ((state.config && state.config.respiro_min) || 10) * 60000;
+  const clash = activeAppts().some((a) =>
+    a.id !== appt.id &&
+    newStart.getTime() < new Date(a.fim).getTime() + respiro &&
+    newEnd.getTime() + respiro > new Date(a.inicio).getTime());
+  if (clash) {
+    toast("Esse horário bate com outro atendimento (ou fica sem respiro). Não movi.");
+    render();
+    return;
+  }
+  if (newStart.getTime() < Date.now() && new Date(appt.inicio).getTime() >= Date.now()) {
+    toast("Não dá para mover um atendimento futuro para o passado.");
+    render();
+    return;
+  }
+  state.day = startOfDay(newStart);
+  act(async () => {
+    await api("agendamentos?id=eq." + q(appt.id), {
+      method: "PATCH",
+      body: {
+        inicio: newStart.toISOString(), fim: newEnd.toISOString(),
+        lembrete_7d_enviado_em: null, lembrete_1d_enviado_em: null,
+      },
+    });
+  }, "Horário movido para " + fmtDate(newStart) + " às " + fmtTime(newStart) + ".");
+}
+function bindWeekGrid() {
+  document.querySelectorAll("[data-week-day]").forEach((b) => {
+    b.onclick = () => {
+      state.day = new Date(Number(b.dataset.weekDay));
+      state.agendaMode = "dia";
+      render();
+    };
+  });
+  document.querySelectorAll("[data-week-col]").forEach((col) => {
+    col.addEventListener("click", (e) => {
+      if (Date.now() < suppressWeekClickUntil) return;
+      if (e.target.closest("[data-week-appt]")) return;
+      const rect = col.getBoundingClientRect();
+      const { startHour } = weekHourRange(weekDays(state.day));
+      const minutes = Math.round(((e.clientY - rect.top) / WEEK_HOUR_PX * 60) / 30) * 30;
+      const when = new Date(Number(col.dataset.weekCol));
+      when.setMinutes(startHour * 60 + Math.max(0, minutes), 0, 0);
+      if (when.getTime() < Date.now()) {
+        toast("Esse horário já passou. Toque num horário livre daqui para frente.");
+        return;
+      }
+      state.day = startOfDay(when);
+      openApptForm(null, when);
+    });
+  });
+  document.querySelectorAll("[data-week-appt]").forEach((block) => {
+    block.addEventListener("click", () => {
+      if (Date.now() < suppressWeekClickUntil) return;
+      openWeekAppt(block.dataset.weekAppt);
+    });
+    block.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "mouse" || e.button !== 0) return;
+      const appt = state.agendamentos.find((x) => x.id === block.dataset.weekAppt);
+      if (!appt || !["agendado", "confirmado"].includes(appt.status)) return;
+      const body = $("#week-body");
+      if (!body) return;
+      const colWidth = (body.getBoundingClientRect().width - 54) / 7;
+      const startX = e.clientX, startY = e.clientY;
+      let dragging = false;
+      const onMove = (ev) => {
+        const dx = ev.clientX - startX, dy = ev.clientY - startY;
+        if (!dragging && Math.hypot(dx, dy) < 6) return;
+        dragging = true;
+        block.classList.add("dragging");
+        block.style.transform = "translate(" + dx + "px," + dy + "px)";
+      };
+      const onUp = (ev) => {
+        document.removeEventListener("pointermove", onMove);
+        document.removeEventListener("pointerup", onUp);
+        if (!dragging) return;
+        suppressWeekClickUntil = Date.now() + 350;
+        block.classList.remove("dragging");
+        block.style.transform = "";
+        const deltaDays = Math.round((ev.clientX - startX) / colWidth);
+        const deltaMin = Math.round(((ev.clientY - startY) / WEEK_HOUR_PX * 60) / 15) * 15;
+        if (!deltaDays && !deltaMin) { render(); return; }
+        const newStart = new Date(new Date(appt.inicio).getTime() +
+          deltaDays * 86400000 + deltaMin * 60000);
+        moveApptTo(appt, newStart);
+      };
+      document.addEventListener("pointermove", onMove);
+      document.addEventListener("pointerup", onUp);
+    });
+  });
+}
+function bindAgendaKeys() {
+  if (state._agendaKeysBound) return;
+  state._agendaKeysBound = true;
+  document.addEventListener("keydown", (e) => {
+    if (state.view !== "agenda" || !state.user) return;
+    if ($("#modal-root").innerHTML) return;
+    const t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" ||
+        t.tagName === "SELECT" || t.isContentEditable)) return;
+    const step = state.agendaMode === "semana" ? 7 : 1;
+    const key = e.key.toLowerCase();
+    if (e.key === "ArrowLeft") { state.day = addDays(state.day, -step); render(); }
+    else if (e.key === "ArrowRight") { state.day = addDays(state.day, step); render(); }
+    else if (key === "t") { state.day = startOfDay(new Date()); render(); }
+    else if (key === "n") { openApptForm(null); }
+    else if (key === "s") { state.agendaMode = "semana"; render(); }
+    else if (key === "d") { state.agendaMode = "dia"; render(); }
+    else return;
+    e.preventDefault();
+  });
+}
+function bindAgenda() {
+  bindApptActions();
+  bindAgendaKeys();
+  const step = state.agendaMode === "semana" ? 7 : 1;
+  const prev = $("#agenda-prev"), next = $("#agenda-next"), today = $("#agenda-today");
+  if (prev) prev.onclick = () => { state.day = addDays(state.day, -step); render(); };
+  if (next) next.onclick = () => { state.day = addDays(state.day, step); render(); };
+  if (today) today.onclick = () => { state.day = startOfDay(new Date()); render(); };
+  document.querySelectorAll("[data-agenda-mode]").forEach((b) => {
+    b.onclick = () => { state.agendaMode = b.dataset.agendaMode; render(); };
+  });
+  const na = $("#new-appt"); if (na) na.onclick = () => openApptForm(null);
+  if (state.agendaMode === "semana") bindWeekGrid();
+}
+function openApptForm(clienteId, preset) {
   if (!state.clientes.length) { toast("Cadastre uma cliente primeiro."); openClientForm(null); return; }
-  const day = state.day;
+  const day = preset ? startOfDay(preset) : state.day;
   openModal(
     "<h2>Agendar horário</h2>" +
     '<p class="sub">Escolha a cliente e um horário livre de verdade.</p>' +
@@ -1008,6 +1303,7 @@ function openApptForm(clienteId) {
     '<div class="row"><button class="btn btn-primary" id="ap-save" disabled>Agendar</button></div>'
   );
   let chosen = null;
+  let firstDraw = true;
   function drawTimes() {
     const [y, m, d] = $("#ap-date").value.split("-").map(Number);
     const dur = Number($("#ap-dur").value) || 120;
@@ -1016,10 +1312,14 @@ function openApptForm(clienteId) {
       $("#ap-dur").value = cliente.duracao_media_min;
     }
     const times = y ? freeTimes(new Date(y, m - 1, d), Number($("#ap-dur").value) || dur, null) : [];
-    chosen = null; $("#ap-save").disabled = true;
+    chosen = firstDraw && preset && times.some((t) => t.getTime() === preset.getTime())
+      ? new Date(preset.getTime()) : null;
+    firstDraw = false;
+    $("#ap-save").disabled = !chosen;
     $("#ap-times").innerHTML = times.length
       ? '<div class="times">' + times.map((t) =>
-          '<button class="pill" data-t="' + t.getTime() + '">' + fmtTime(t) + "</button>").join("") + "</div>"
+          '<button class="pill' + (chosen && t.getTime() === chosen.getTime() ? " on" : "") +
+          '" data-t="' + t.getTime() + '">' + fmtTime(t) + "</button>").join("") + "</div>"
       : '<p class="small">Nenhum horário livre nesse dia.</p>';
     document.querySelectorAll("#ap-times [data-t]").forEach((b) => {
       b.onclick = () => {
