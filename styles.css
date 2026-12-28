@@ -108,6 +108,8 @@ textarea.f{min-height:120px;resize:vertical}
 .times .pill{min-width:76px;text-align:center}
 #toast-root{position:fixed;left:50%;transform:translateX(-50%);bottom:92px;z-index:80;width:min(92vw,480px)}
 .toast{background:#4a3a36;color:#fff;border-radius:16px;padding:14px 18px;margin-top:8px;box-shadow:var(--shadow);font-size:14px;text-align:center}
+.toast.celebra{background:linear-gradient(150deg,#eda08e,#dd7f68);font-size:16px;font-weight:700;line-height:1.45;padding:18px 20px;border-radius:20px;box-shadow:0 14px 34px rgba(201,106,87,.45);animation:celebra-pop .35s ease}
+@keyframes celebra-pop{0%{transform:scale(.92);opacity:0}60%{transform:scale(1.03)}100%{transform:scale(1);opacity:1}}
 .kv{display:flex;justify-content:space-between;gap:14px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:14px}
 .kv:last-child{border-bottom:none}
 .kv b{text-align:right}

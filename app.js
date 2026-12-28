@@ -41,11 +41,96 @@ function fmtMoney(v) {
 }
 function firstName(nome) { return String(nome || "").trim().split(/\s+/)[0] || ""; }
 function daysBetween(a, b) { return Math.round((startOfDay(b) - startOfDay(a)) / 86400000); }
-function toast(msg) {
+function toast(msg, cls, ms) {
   const t = document.createElement("div");
-  t.className = "toast"; t.textContent = msg;
+  t.className = "toast" + (cls ? " " + cls : ""); t.textContent = msg;
   $("#toast-root").appendChild(t);
-  setTimeout(() => t.remove(), 4200);
+  setTimeout(() => t.remove(), ms || 4200);
+}
+/* ---------- parabéns por tempo (só comemora, nunca cobra) ---------- */
+function fmtDuracao(min) {
+  const m = Math.max(0, Math.round(Number(min) || 0));
+  if (m < 60) return m + "min";
+  const h = Math.floor(m / 60), r = m % 60;
+  return r ? h + "h" + pad(r) : h + "h";
+}
+function normServico(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/\s+/g, " ").trim();
+}
+/* Serviço de um atendimento: o do agendamento ligado; sem ele, a técnica
+   gravada no atendimento. */
+function servicoDoAtendimento(t, agendamentos) {
+  const a = (agendamentos || state.agendamentos).find((x) => x.id === t.agendamento_id);
+  return (a && (a.servico || a.tecnica)) || t.tecnica || "";
+}
+/* Durações reais anteriores da mesma cliente e do mesmo serviço,
+   em ordem cronológica. */
+function historicoTempo(clienteId, servico, atendimentos, agendamentos, excludeId) {
+  const alvo = normServico(servico);
+  if (!alvo) return [];
+  return (atendimentos || state.atendimentos)
+    .filter((t) => t.cliente_id === clienteId && t.id !== excludeId &&
+      t.finalizado_em && Number(t.duracao_real_min) > 0 &&
+      normServico(servicoDoAtendimento(t, agendamentos)) === alvo)
+    .sort((x, y) => new Date(x.finalizado_em || x.iniciado_em) -
+      new Date(y.finalizado_em || y.iniciado_em))
+    .map((t) => Math.round(Number(t.duracao_real_min)));
+}
+/* Mensagem de comemoração ao finalizar, ou null. Só comemora: mais
+   rápido que a última vez (5+ min) e/ou novo recorde com a cliente
+   naquele serviço. Igual ou mais lento: null, sem comparação. */
+function celebracaoTempo(clienteNome, servico, duracaoMin, historico) {
+  const dur = Math.round(Number(duracaoMin) || 0);
+  const hist = (historico || []).filter((v) => Number(v) > 0);
+  if (!dur || !hist.length) return null;
+  const nome = firstName(clienteNome);
+  const ultima = hist[hist.length - 1];
+  const ganho = ultima - dur;
+  const recorde = dur < Math.min.apply(null, hist);
+  if (ganho < 5 && !recorde) return null;
+  const serv = String(servico || "atendimento").trim();
+  const servMin = serv.charAt(0).toLowerCase() + serv.slice(1);
+  let msg = "";
+  if (ganho >= 5)
+    msg = "🎉 Parabéns! Você fez " + servMin + (nome ? " da " + nome : "") +
+      " em " + fmtDuracao(dur) + " — " + ganho + " min mais rápido que da última vez (" +
+      fmtDuracao(ultima) + ").";
+  if (recorde)
+    msg += (msg ? " " : "") + "🏆 Novo recorde" + (nome ? " com a " + nome : "") +
+      ": " + fmtDuracao(dur) + "!";
+  return msg;
+}
+/* Evolução de tempo para a ficha: serviço com mais registros da cliente
+   (empate: o mais recente), últimas 5 durações em ordem cronológica.
+   Null quando há menos de 2 registros. */
+function evolucaoTempo(clienteId, atendimentos, agendamentos) {
+  const grupos = {};
+  (atendimentos || state.atendimentos)
+    .filter((t) => t.cliente_id === clienteId && t.finalizado_em &&
+      Number(t.duracao_real_min) > 0)
+    .forEach((t) => {
+      const servico = servicoDoAtendimento(t, agendamentos);
+      const chave = normServico(servico);
+      if (!chave) return;
+      (grupos[chave] = grupos[chave] || { servico, itens: [] }).itens.push(t);
+    });
+  let melhor = null;
+  Object.keys(grupos).forEach((chave) => {
+    const g = grupos[chave];
+    g.itens.sort((x, y) => new Date(x.finalizado_em || x.iniciado_em) -
+      new Date(y.finalizado_em || y.iniciado_em));
+    const ultimo = new Date(g.itens[g.itens.length - 1].finalizado_em).getTime();
+    if (!melhor || g.itens.length > melhor.itens.length ||
+        (g.itens.length === melhor.itens.length && ultimo > melhor.ultimo))
+      melhor = { servico: g.servico, itens: g.itens, ultimo };
+  });
+  if (!melhor || melhor.itens.length < 2) return null;
+  return {
+    servico: melhor.servico,
+    duracoes: melhor.itens.slice(-5)
+      .map((t) => Math.round(Number(t.duracao_real_min))),
+  };
 }
 function friendlyError(err) {
   const m = String((err && err.message) || err || "");
@@ -1138,6 +1223,11 @@ async function finishAppt(id, direct) {
       open = created[0];
     }
     const dur = Math.max(1, Math.round((now - new Date(open.iniciado_em)) / 60000));
+    /* Compara com o histórico ANTES de recarregar (o atendimento atual
+       ainda não está finalizado no estado). Só comemora, nunca cobra. */
+    const servicoAtual = a.servico || a.tecnica || open.tecnica || "";
+    const celebracao = celebracaoTempo(c && c.nome, servicoAtual, Math.min(720, dur),
+      historicoTempo(a.cliente_id, servicoAtual, null, null, open.id));
     await api("atendimentos?id=eq." + q(open.id), {
       method: "PATCH",
       body: { finalizado_em: now.toISOString(), duracao_real_min: Math.min(720, dur) },
@@ -1157,7 +1247,8 @@ async function finishAppt(id, direct) {
       });
     }
     await loadAll();
-    toast("Finalizado em " + dur + " min. Agora o retorno:");
+    if (celebracao) toast(celebracao, "celebra", 8000);
+    else toast("Finalizado em " + dur + " min. Agora o retorno:");
     openReturnFlow(a, c, open.id);
   } catch (e) { toast(friendlyError(e)); }
 }
@@ -1899,6 +1990,13 @@ function openClientForm(cliente) {
     }, "Cliente apagada.");
   };
 }
+function evolucaoTempoHtml(clienteId) {
+  const ev = evolucaoTempo(clienteId);
+  if (!ev) return "";
+  return '<div class="kv"><span>Evolução do tempo</span><b>' +
+    esc(ev.servico) + ": " +
+    ev.duracoes.map(fmtDuracao).join(" → ") + "</b></div>";
+}
 function openClientDetail(id) {
   const c = clienteById(id);
   if (!c) return;
@@ -1921,6 +2019,7 @@ function openClientDetail(id) {
     '<div class="kv"><span>Retorno</span><b>a cada ' + (c.retorno_intervalo_dias || 21) + " dias</b></div>" +
     '<div class="kv"><span>Tempo médio dela</span><b>' +
     (c.duracao_media_min ? c.duracao_media_min + " min" : "ainda aprendendo") + "</b></div>" +
+    evolucaoTempoHtml(id) +
     '<div class="kv"><span>Atraso médio</span><b>' +
     ((c.atraso_medio_min || 0) > 0 ? c.atraso_medio_min + " min" : "pontual") + "</b></div>" +
     '<div class="kv"><span>Atendimentos</span><b>' + history.length + "</b></div>" +
