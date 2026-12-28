@@ -2364,6 +2364,19 @@ function liberatedFreeStarts(durMin, ignoreApptId) {
   });
   return out.sort((a, b) => a - b);
 }
+/* Regra dura da troca: a cliente já agendada só ADIANTA. Opções
+   apenas em períodos liberados até o dia dela (antes ou no mesmo
+   dia), nunca depois — ela não pode ficar sem manutenção nem
+   atrasar. Ordenadas da mais perto do horário original. */
+function trocaOpcoes(alvo) {
+  if (!alvo) return [];
+  const durAlvo = Math.round((new Date(alvo.fim) - new Date(alvo.inicio)) / 60000);
+  const limite = addDays(startOfDay(new Date(alvo.inicio)), 1).getTime();
+  const original = new Date(alvo.inicio).getTime();
+  return liberatedFreeStarts(durAlvo, alvo.id)
+    .filter((d) => d.getTime() < limite && d.getTime() !== original)
+    .sort((a, b) => Math.abs(a - original) - Math.abs(b - original));
+}
 function pedidoQuando(p) {
   return fmtDate(p.inicio_desejado) + " às " + fmtTime(p.inicio_desejado);
 }
@@ -2421,18 +2434,25 @@ function linkHtml() {
           const alvo = p.tipo === "troca"
             ? state.agendamentos.find((a) => a.id === p.agendamento_alvo_id) : null;
           const dona = alvo && clienteById(alvo.cliente_id);
+          const semAdiantar = p.tipo === "troca" && alvo && !trocaOpcoes(alvo).length;
           const alvoHtml = p.tipo === "troca"
             ? '<p class="small">Horário de <b>' +
               esc(dona ? dona.nome : "outra cliente") + "</b>" +
               (alvo && alvo.servico ? " · " + esc(alvo.servico) : "") +
-              " · " + esc(pedidoQuando(p)) + "</p>" : "";
+              " · " + esc(pedidoQuando(p)) + "</p>" +
+              (semAdiantar
+                ? '<p class="small"><b>Sem opção de adiantar:</b> não há período ' +
+                  "liberado antes do dia dela. Ela não pode atrasar, então a troca " +
+                  "só é possível se você liberar um período anterior ao dia dela.</p>"
+                : "") : "";
           return '<div class="pedido-row"><b>' + esc(p.nome) + "</b> " +
           '<span class="chip ' + (p.tipo === "troca" ? "warn" : "salmon") + '">' +
           (p.tipo === "troca" ? "pediu troca" : "quer agendar") + "</span>" +
           alvoHtml +
           '<p class="small">' + esc(p.servico) + " · " + esc(fmtMoney(p.preco)) +
           " · " + esc(pedidoQuando(p)) + " · WhatsApp " + esc(p.whatsapp) + "</p>" +
-          '<div class="row"><button class="btn btn-primary" data-pedido-ok="' + p.id + '">' +
+          '<div class="row"><button class="btn btn-primary" data-pedido-ok="' + p.id + '"' +
+          (semAdiantar ? " disabled" : "") + ">" +
           (p.tipo === "troca" ? "Aprovar e perguntar à outra cliente" : "Aprovar e agendar") +
           '</button></div><div class="row"><button class="btn btn-ghost" data-pedido-no="' +
           p.id + '">Recusar</button></div></div>';
@@ -2516,6 +2536,11 @@ function bindLink() {
       const p = (state.link.pedidos || []).find((x) => x.id === b.dataset.pedidoOk);
       if (!p) return;
       if (p.tipo === "troca") {
+        const alvoTroca = state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
+        if (!alvoTroca || !trocaOpcoes(alvoTroca).length) {
+          toast("Sem opção de adiantar: libere um período antes do dia dela primeiro.");
+          return;
+        }
         act(async () => {
           await api("pedidos_agendamento?id=eq." + q(p.id),
             { method: "PATCH", body: { status: "troca_perguntando" } });
@@ -2545,11 +2570,13 @@ function bindLink() {
       const alvo = p && state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
       const dona = alvo && clienteById(alvo.cliente_id);
       if (!p || !alvo || !dona) { toast("Não achei a cliente desse horário."); return; }
-      const durAlvo = Math.round((new Date(alvo.fim) - new Date(alvo.inicio)) / 60000);
-      const opcoes = liberatedFreeStarts(durAlvo, alvo.id).slice(0, 3);
-      const lista = opcoes.length
-        ? opcoes.map((d) => fmtDate(d) + " às " + fmtTime(d)).join(", ")
-        : "um horário que fique bom para você";
+      const opcoes = trocaOpcoes(alvo).slice(0, 3);
+      if (!opcoes.length) {
+        toast("Sem opção de adiantar: libere um período antes do dia dela. " +
+          "Ela não pode atrasar para depois do dia marcado.");
+        return;
+      }
+      const lista = opcoes.map((d) => fmtDate(d) + " às " + fmtTime(d)).join(", ");
       openMessage("Perguntar sobre a troca", dona,
         "Oi, " + firstName(dona.nome) + "! 💅 Surgiu uma cliente precisando muito " +
         "do seu horário de " + fmtDate(alvo.inicio) + " às " + fmtTime(alvo.inicio) +
@@ -2563,9 +2590,10 @@ function bindLink() {
       const alvo = p && state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
       if (!p || !alvo) { toast("Não achei o horário da troca."); return; }
       const durAlvo = Math.round((new Date(alvo.fim) - new Date(alvo.inicio)) / 60000);
-      const opcoes = liberatedFreeStarts(durAlvo, alvo.id).slice(0, 12);
+      const opcoes = trocaOpcoes(alvo).slice(0, 12);
       if (!opcoes.length) {
-        toast("Libere um período novo primeiro, para a outra cliente ter para onde ir.");
+        toast("Sem opção de adiantar: libere um período antes do dia dela. " +
+          "Ela não pode atrasar para depois do dia marcado.");
         return;
       }
       openModal("<h2>Registrar a troca</h2>" +
@@ -2578,6 +2606,10 @@ function bindLink() {
       document.querySelectorAll("[data-troca-novo]").forEach((btn) => {
         btn.onclick = () => act(async () => {
           const novoInicio = new Date(Number(btn.dataset.trocaNovo));
+          // Trava dura: nunca depois do dia original dela.
+          if (novoInicio >= addDays(startOfDay(new Date(alvo.inicio)), 1))
+            throw new Error("A cliente agendada não pode atrasar para depois do dia dela. " +
+              "Escolha um horário liberado antes ou no mesmo dia.");
           const novoFim = new Date(novoInicio.getTime() + durAlvo * 60000);
           // Move a cliente atual primeiro; se a nova marcação falhar, volta.
           await api("agendamentos?id=eq." + q(alvo.id), {
