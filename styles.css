@@ -275,3 +275,4 @@ header.top .who:hover{background:#fff}
 .client-chev{flex:none;color:var(--muted);font-size:22px;line-height:1}
 .fab{position:fixed;right:max(16px,calc(50% - 264px));bottom:calc(86px + env(safe-area-inset-bottom));width:58px;height:58px;border-radius:50%;background:linear-gradient(160deg,#eda08e,#dd7f68);color:#fff;font-size:30px;font-weight:700;line-height:1;box-shadow:0 10px 24px rgba(201,106,87,.45);z-index:41}
 .fab:active{transform:scale(.96)}
+.profile-edit{flex:none;align-self:flex-start;padding:8px 16px;font-size:13px}

@@ -1865,7 +1865,8 @@ function maisHtml() {
   return '<section class="profile-card">' + avatarHtml("avatar-lg") +
     '<div class="profile-info"><h2>' + esc(studio.nome || designerName() || "Minha agenda") + "</h2>" +
     (studio.nome && designerName() ? "<p>" + esc(designerName()) + "</p>" : "") +
-    "<p>" + esc(state.user.email || "") + "</p></div></section>" +
+    "<p>" + esc(state.user.email || "") + "</p></div>" +
+    '<button class="btn btn-soft profile-edit" id="edit-profile" aria-expanded="false">Editar</button></section>' +
     '<div class="stats profile-stats">' +
     '<div class="stat"><b>' + state.clientes.length + "</b><span>clientes na base</span></div>" +
     '<div class="stat"><b>' + hojeCount + "</b><span>atendimentos hoje</span></div>" +
@@ -1880,7 +1881,7 @@ function maisHtml() {
     shortcut("sc-resumo", "✿", "Resumo", "como foi a semana") +
     shortcut("sc-support", "?", "Suporte", "dúvida ou sugestão") +
     "</div>" +
-    '<h2 class="sec">Meu estúdio</h2>' +
+    '<div id="studio-box" hidden><h2 class="sec">Meu estúdio</h2>' +
     '<div class="card"><div class="studio-row">' + avatarHtml("avatar-md") +
     '<div><b>' + esc(studio.nome || "Sua marca aqui") + "</b>" +
     '<p class="small">A logo e o nome do estúdio aparecem no topo do programa. ' +
@@ -1892,7 +1893,7 @@ function maisHtml() {
     '<div class="row"><label class="btn btn-soft file-btn">Enviar logo' +
     '<input type="file" id="studio-logo" accept="image/*" hidden></label>' +
     (studio.logo ? '<button class="btn btn-ghost" id="studio-logo-remove">Remover logo</button>' : "") +
-    '</div><div class="row"><button class="btn btn-primary" id="profile-save">Salvar perfil</button></div></div>' +
+    '</div><div class="row"><button class="btn btn-primary" id="profile-save">Salvar perfil</button></div></div></div>' +
     '<h2 class="sec">Meu plano</h2>' +
     '<div class="card"><p class="small">Seu plano atual e os planos disponíveis ' +
     "ficam guardados aqui, sem ficar aparecendo toda hora.</p>" +
@@ -1964,6 +1965,15 @@ function bindMais() {
   sc("#sc-agenda", go("agenda"));
   sc("#sc-resumo", go("resumo"));
   sc("#sc-support", openSupport);
+  const editProfile = $("#edit-profile");
+  if (editProfile) editProfile.onclick = () => {
+    const box = $("#studio-box");
+    if (!box) return;
+    box.hidden = !box.hidden;
+    editProfile.setAttribute("aria-expanded", String(!box.hidden));
+    editProfile.textContent = box.hidden ? "Editar" : "Fechar";
+    if (!box.hidden) box.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   const logoInput = $("#studio-logo");
   if (logoInput) logoInput.onchange = () => {
     const file = logoInput.files && logoInput.files[0];
