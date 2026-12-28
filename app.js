@@ -379,6 +379,30 @@ function msgRemarcar(cliente, opcoes) {
   return "Oi, " + firstName(cliente.nome) + "! 💅 Sem problema remarcar. " +
     "Consigo te atender: " + lista + ". Qual fica melhor pra você? 🌸";
 }
+function fmtHoraCurta(d) {
+  const x = new Date(d);
+  return x.getMinutes() ? x.getHours() + ":" + pad(x.getMinutes()) : x.getHours() + "h";
+}
+function fmtQuandoCurto(d) {
+  const x = new Date(d), hoje = new Date();
+  if (sameDay(x, hoje)) return "hoje às " + fmtHoraCurta(x);
+  if (sameDay(x, addDays(hoje, 1))) return "amanhã às " + fmtHoraCurta(x);
+  const dia = ["dom.", "seg.", "ter.", "qua.", "qui.", "sex.", "sáb."][x.getDay()];
+  return dia + ", " + pad(x.getDate()) + "/" + pad(x.getMonth() + 1) +
+    " às " + fmtHoraCurta(x);
+}
+function msgTroca(cliente, alvo, opcoes) {
+  // Curta, carinhosa e com quebras de linha (pedido do Junior):
+  // no máximo 2 opções, as mais próximas do horário original,
+  // uma embaixo da outra, em ordem cronológica.
+  const duas = (opcoes || []).slice(0, 2).sort((a, b) => a - b);
+  return "Oi, " + firstName(cliente.nome) + "! 🌸\n" +
+    "Posso te adiantar? Uma cliente precisou muito do seu horário de " +
+    fmtQuandoCurto(alvo.inicio) + ".\n" +
+    "Tenho estes horários para você:\n" +
+    duas.map((d) => "• " + fmtQuandoCurto(d)).join("\n") + "\n" +
+    "Se não der, sem problema nenhum: seu horário continua seu 💅";
+}
 
 /* ---------------- modal / toast de ação ---------------- */
 function openModal(html) {
@@ -2570,18 +2594,13 @@ function bindLink() {
       const alvo = p && state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
       const dona = alvo && clienteById(alvo.cliente_id);
       if (!p || !alvo || !dona) { toast("Não achei a cliente desse horário."); return; }
-      const opcoes = trocaOpcoes(alvo).slice(0, 3);
+      const opcoes = trocaOpcoes(alvo);
       if (!opcoes.length) {
         toast("Sem opção de adiantar: libere um período antes do dia dela. " +
           "Ela não pode atrasar para depois do dia marcado.");
         return;
       }
-      const lista = opcoes.map((d) => fmtDate(d) + " às " + fmtTime(d)).join(", ");
-      openMessage("Perguntar sobre a troca", dona,
-        "Oi, " + firstName(dona.nome) + "! 💅 Surgiu uma cliente precisando muito " +
-        "do seu horário de " + fmtDate(alvo.inicio) + " às " + fmtTime(alvo.inicio) +
-        ". Você toparia mudar para " + lista + "? Sem problema nenhum se não der, " +
-        "seu horário continua seu. 🌸");
+      openMessage("Perguntar sobre a troca", dona, msgTroca(dona, alvo, opcoes));
     };
   });
   document.querySelectorAll("[data-troca-aceite]").forEach((b) => {
