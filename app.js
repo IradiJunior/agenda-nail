@@ -450,7 +450,8 @@ function openSlots() {
 function render() {
   const root = $("#app");
   document.body.classList.toggle("wide",
-    Boolean(state.user) && state.view === "agenda" && state.agendaMode === "semana");
+    Boolean(state.user) && state.view === "agenda" &&
+    (state.agendaMode === "semana" || state.agendaMode === "mes"));
   if (state.loading) {
     root.innerHTML = '<div class="boot"><div class="boot-flower">✿</div><p>Carregando sua agenda…</p></div>';
     return;
@@ -1186,27 +1187,106 @@ function weekGridHtml() {
     "<kbd>T</kbd> hoje · <kbd>N</kbd> novo horário · <kbd>S</kbd> semana · <kbd>D</kbd> dia</p>";
   return html;
 }
+/* ---------- Agenda: grade mensal visual ---------- */
+function addMonths(day, n) {
+  const x = startOfDay(day);
+  const targetDay = x.getDate();
+  x.setDate(1);
+  x.setMonth(x.getMonth() + n);
+  const lastDay = new Date(x.getFullYear(), x.getMonth() + 1, 0).getDate();
+  x.setDate(Math.min(targetDay, lastDay));
+  return x;
+}
+function monthDays(day) {
+  const first = new Date(day.getFullYear(), day.getMonth(), 1);
+  const start = addDays(first, -first.getDay());
+  return Array.from({ length: 42 }, (_, i) => addDays(start, i));
+}
+function fmtMonthLabel(day) {
+  const label = day.toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+function monthGridHtml() {
+  const days = monthDays(state.day);
+  const today = new Date();
+  const dow = ["DOM", "SEG", "TER", "QUA", "QUI", "SEX", "SÁB"];
+  let html = '<div class="month-wrap"><div class="month-grid" role="grid" aria-label="Agenda do mês">';
+  html += dow.map((d) => '<div class="month-dow">' + d + "</div>").join("");
+  days.forEach((d) => {
+    const list = apptsOfDay(d);
+    const otherMonth = d.getMonth() !== state.day.getMonth();
+    const isToday = sameDay(d, today);
+    html += '<div class="month-cell' + (otherMonth ? " other" : "") +
+      (isToday ? " today" : "") + (sameDay(d, state.day) ? " selected" : "") +
+      '" data-month-day="' + d.getTime() + '" role="button" tabindex="0" ' +
+      'aria-label="' + esc(fmtDateLong(d)) + ", " + list.length + ' atendimento(s)">' +
+      '<span class="month-num' + (isToday ? " today-dot" : "") + '">' + d.getDate() + "</span>";
+    list.slice(0, 3).forEach((a) => {
+      const c = clienteById(a.cliente_id);
+      html += '<button class="month-chip st-' + esc(a.status) + '" data-month-appt="' + a.id +
+        '" title="' + esc((c ? c.nome : "Cliente") + " · " + fmtTime(a.inicio) + "–" + fmtTime(a.fim)) + '">' +
+        "<b>" + esc(fmtTime(a.inicio)) + "</b> " + esc(c ? firstName(c.nome) : "Cliente") + "</button>";
+    });
+    if (list.length > 3)
+      html += '<span class="month-more">+' + (list.length - 3) + " mais</span>";
+    html += "</div>";
+  });
+  html += "</div></div>";
+  const monthCount = days
+    .filter((d) => d.getMonth() === state.day.getMonth())
+    .reduce((s, d) => s + apptsOfDay(d).length, 0);
+  html += '<p class="week-hint">' + monthCount + " atendimento" + (monthCount === 1 ? "" : "s") +
+    " neste mês. Toque num dia para ver a lista dele, ou numa cliente para abrir.</p>" +
+    '<p class="week-hint keys">Teclas: <kbd>←</kbd> <kbd>→</kbd> navegar · ' +
+    "<kbd>T</kbd> hoje · <kbd>N</kbd> novo horário · <kbd>M</kbd> mês · <kbd>S</kbd> semana · <kbd>D</kbd> dia</p>";
+  return html;
+}
+function bindMonthGrid() {
+  document.querySelectorAll("[data-month-appt]").forEach((chip) => {
+    chip.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openWeekAppt(chip.dataset.monthAppt);
+    });
+  });
+  document.querySelectorAll("[data-month-day]").forEach((cell) => {
+    const open = () => {
+      state.day = new Date(Number(cell.dataset.monthDay));
+      state.agendaMode = "dia";
+      render();
+    };
+    cell.addEventListener("click", open);
+    cell.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
+    });
+  });
+}
 function agendaToolbarHtml() {
-  const semana = state.agendaMode === "semana";
-  const label = semana ? fmtWeekLabel(weekDays(state.day)) : fmtDate(state.day);
+  const mode = state.agendaMode;
+  const label = mode === "mes" ? fmtMonthLabel(state.day)
+    : mode === "semana" ? fmtWeekLabel(weekDays(state.day)) : fmtDate(state.day);
+  const prevLabel = mode === "mes" ? "Mês anterior" : mode === "semana" ? "Semana anterior" : "Dia anterior";
+  const nextLabel = mode === "mes" ? "Próximo mês" : mode === "semana" ? "Próxima semana" : "Próximo dia";
+  const modeBtn = (m, text) =>
+    '<button data-agenda-mode="' + m + '" class="' + (mode === m ? "on" : "") + '">' + text + "</button>";
   return '<div class="agenda-toolbar">' +
     '<div class="agenda-nav">' +
-    '<button class="tool-btn" id="agenda-prev" aria-label="' +
-    (semana ? "Semana anterior" : "Dia anterior") + '">‹</button>' +
+    '<button class="tool-btn" id="agenda-prev" aria-label="' + prevLabel + '">‹</button>' +
     '<button class="tool-btn wide-btn" id="agenda-today">Hoje</button>' +
-    '<button class="tool-btn" id="agenda-next" aria-label="' +
-    (semana ? "Próxima semana" : "Próximo dia") + '">›</button>' +
+    '<button class="tool-btn" id="agenda-next" aria-label="' + nextLabel + '">›</button>' +
     '<div class="agenda-label">' + esc(label) + "</div></div>" +
     '<div class="agenda-actions">' +
     '<div class="segmented" role="tablist" aria-label="Modo da agenda">' +
-    '<button data-agenda-mode="semana" class="' + (semana ? "on" : "") + '">Semana</button>' +
-    '<button data-agenda-mode="dia" class="' + (!semana ? "on" : "") + '">Dia</button></div>' +
+    modeBtn("mes", "Mês") + modeBtn("semana", "Semana") + modeBtn("dia", "Dia") + "</div>" +
     '<button class="btn btn-primary agenda-new" id="new-appt">+ Agendar</button>' +
     "</div></div>";
 }
 function agendaHtml() {
   let html = tomorrowNoticeHtml();
   html += agendaToolbarHtml();
+  if (state.agendaMode === "mes") {
+    html += monthGridHtml();
+    return html;
+  }
   if (state.agendaMode === "semana") {
     html += weekGridHtml();
     return html;
@@ -1347,12 +1427,17 @@ function bindAgendaKeys() {
     const t = e.target;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" ||
         t.tagName === "SELECT" || t.isContentEditable)) return;
-    const step = state.agendaMode === "semana" ? 7 : 1;
     const key = e.key.toLowerCase();
-    if (e.key === "ArrowLeft") { state.day = addDays(state.day, -step); render(); }
-    else if (e.key === "ArrowRight") { state.day = addDays(state.day, step); render(); }
+    const navigate = (dir) => {
+      state.day = state.agendaMode === "mes" ? addMonths(state.day, dir)
+        : addDays(state.day, dir * (state.agendaMode === "semana" ? 7 : 1));
+      render();
+    };
+    if (e.key === "ArrowLeft") navigate(-1);
+    else if (e.key === "ArrowRight") navigate(1);
     else if (key === "t") { state.day = startOfDay(new Date()); render(); }
     else if (key === "n") { openApptForm(null); }
+    else if (key === "m") { state.agendaMode = "mes"; render(); }
     else if (key === "s") { state.agendaMode = "semana"; render(); }
     else if (key === "d") { state.agendaMode = "dia"; render(); }
     else return;
@@ -1363,16 +1448,21 @@ function bindAgenda() {
   bindTomorrowNotice();
   bindApptActions();
   bindAgendaKeys();
-  const step = state.agendaMode === "semana" ? 7 : 1;
+  const navigate = (dir) => {
+    state.day = state.agendaMode === "mes" ? addMonths(state.day, dir)
+      : addDays(state.day, dir * (state.agendaMode === "semana" ? 7 : 1));
+    render();
+  };
   const prev = $("#agenda-prev"), next = $("#agenda-next"), today = $("#agenda-today");
-  if (prev) prev.onclick = () => { state.day = addDays(state.day, -step); render(); };
-  if (next) next.onclick = () => { state.day = addDays(state.day, step); render(); };
+  if (prev) prev.onclick = () => navigate(-1);
+  if (next) next.onclick = () => navigate(1);
   if (today) today.onclick = () => { state.day = startOfDay(new Date()); render(); };
   document.querySelectorAll("[data-agenda-mode]").forEach((b) => {
     b.onclick = () => { state.agendaMode = b.dataset.agendaMode; render(); };
   });
   const na = $("#new-appt"); if (na) na.onclick = () => openApptForm(null);
   if (state.agendaMode === "semana") bindWeekGrid();
+  if (state.agendaMode === "mes") bindMonthGrid();
 }
 function openApptForm(clienteId, preset) {
   if (!state.clientes.length) { toast("Cadastre uma cliente primeiro."); openClientForm(null); return; }
