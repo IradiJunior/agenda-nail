@@ -310,14 +310,28 @@ async function loadLinkData() {
         "&deleted_at=is.null&order=created_at.desc&limit=500&select=*"),
     ]);
     state.link = { ready: true, liberados, pedidos, convites: [], convitesReady: null };
+    await reativarLinksSePausado();
     await loadConvites();
     await syncLinkProfile();
   } catch (e) {
     state.link = { ready: false, liberados: [], pedidos: [], convites: [], convitesReady: null };
   }
 }
+/* Não existe mais chave Pausar/Ativar: convite funciona sempre.
+   Conta que ficou pausada na versão antiga é reativada sozinha
+   ao carregar (a designer pode editar a própria linha), para
+   nenhum convite dela ficar morto sem botão para destravar. */
+async function reativarLinksSePausado() {
+  if (!state.user || !state.designer || state.designer.link_ativo !== false) return;
+  try {
+    const updated = await api("designers?id=eq." + q(state.user.id),
+      { method: "PATCH", body: { link_ativo: true } });
+    if (updated[0]) state.designer = updated[0];
+    else state.designer.link_ativo = true;
+  } catch (e) { /* tenta de novo no próximo carregamento */ }
+}
 /* Preços e nome do estúdio moram neste aparelho; para a página
-   pública enxergar, espelha no banco quando o link está ativo. */
+   pública enxergar, espelha no banco para a cliente ver. */
 async function syncLinkProfile() {
   if (!state.link.ready || !state.user) return;
   try {
@@ -2647,7 +2661,6 @@ function linkHtml() {
       "o arquivo <b>link-agendamento.sql</b> no SQL Editor do Supabase. " +
       "Depois é só atualizar esta tela.</div></div>";
   }
-  const ativo = !state.designer || state.designer.link_ativo !== false;
   const futuros = (state.link.liberados || [])
     .filter((l) => new Date(l.fim) > new Date());
   const pendentes = (state.link.pedidos || []).filter((p) => p.status === "pendente");
@@ -2660,11 +2673,6 @@ function linkHtml() {
     "enxerga livre o que você liberar; o resto aparece <b>Ocupado</b>. " +
     "O pedido cai aqui para você aprovar.</p>" +
     convitesHtml() +
-    '<div class="kv"><span class="small">' +
-    (ativo ? "Links de uso único ativos." :
-      "Pausado: nenhum convite abre até você ativar.") +
-    '</span><button class="btn btn-ghost" id="link-toggle">' +
-    (ativo ? "Pausar" : "Ativar") + "</button></div>" +
     "<h3 class=\"sec2\">Liberar horários</h3>" +
     '<label class="f" for="lib-data">Dia</label>' +
     '<input class="f" type="date" id="lib-data" value="' + dateVal + '">' +
@@ -2754,13 +2762,6 @@ async function ensureClienteDoPedido(p) {
 }
 function bindLink() {
   if (!state.link.ready) return;
-  const toggle = $("#link-toggle");
-  if (toggle) toggle.onclick = () => act(async () => {
-    const ativo = !state.designer || state.designer.link_ativo !== false;
-    const updated = await api("designers?id=eq." + q(state.user.id),
-      { method: "PATCH", body: { link_ativo: !ativo } });
-    if (!updated.length) throw new Error("Não consegui mudar os links. Atualize e tente de novo.");
-  }, "Links de uso único atualizados.");
   const gerar = $("#convite-gerar");
   if (gerar) gerar.onclick = () => {
     if (state.link.convitesReady === false) {
