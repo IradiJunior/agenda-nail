@@ -258,3 +258,20 @@ header.top .who:hover{background:#fff}
 .studio-row{display:flex;gap:14px;align-items:center}
 .file-btn{cursor:pointer}
 @media(max-width:420px){.who-text{display:none}.shortcuts{grid-template-columns:repeat(2,1fr)}}
+
+/* Clientes compacta + botão + flutuante */
+.client-count{margin:2px 2px 10px}
+.client-list{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;box-shadow:0 2px 10px rgba(180,120,100,.06)}
+.client-row{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:11px 14px;background:#fff;border-bottom:1px solid var(--line)}
+.client-row:last-child{border-bottom:0}
+.client-row:active{background:var(--salmon-soft)}
+.client-ini{flex:none;width:40px;height:40px;border-radius:50%;background:var(--salmon-soft);color:var(--salmon-dark);font-weight:800;font-size:14px;display:flex;align-items:center;justify-content:center}
+.client-main{flex:1;min-width:0}
+.client-main b{display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.client-main small{display:block;font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.client-main small.has-next{color:var(--ok);font-weight:600}
+.client-main small.no-next{color:var(--warn);font-weight:600}
+.client-allergy{color:var(--bad);font-size:13px}
+.client-chev{flex:none;color:var(--muted);font-size:22px;line-height:1}
+.fab{position:fixed;right:max(16px,calc(50% - 264px));bottom:calc(86px + env(safe-area-inset-bottom));width:58px;height:58px;border-radius:50%;background:linear-gradient(160deg,#eda08e,#dd7f68);color:#fff;font-size:30px;font-weight:700;line-height:1;box-shadow:0 10px 24px rgba(201,106,87,.45);z-index:41}
+.fab:active{transform:scale(.96)}

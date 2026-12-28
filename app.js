@@ -502,6 +502,7 @@ function render() {
     (state.error ? '<div class="alert bad">' + esc(state.error) +
       '<div class="row"><button class="btn btn-soft" id="retry">Tentar de novo</button></div></div>' : "") +
     (views[state.view] || hojeHtml)() +
+    '<button class="fab" id="fab-add" aria-label="Adicionar cliente ou horário">＋</button>' +
     tabsHtml();
   bindShell();
   const binders = { hoje: bindHoje, agenda: bindAgenda, clientes: bindClientes, resumo: bindResumo, mais: bindMais };
@@ -529,6 +530,15 @@ function bindShell() {
   document.querySelectorAll("nav.tabs button").forEach((b) => {
     b.onclick = () => { state.view = b.dataset.view; render(); window.scrollTo(0, 0); };
   });
+  const fab = $("#fab-add");
+  if (fab) fab.onclick = () => {
+    openModal("<h2>Adicionar</h2>" +
+      '<p class="sub">O que você quer fazer agora?</p>' +
+      '<div class="row"><button class="btn btn-primary" id="fab-new-client">♡ Nova cliente</button></div>' +
+      '<div class="row"><button class="btn btn-soft" id="fab-new-appt">＋ Agendar horário</button></div>');
+    $("#fab-new-client").onclick = () => openClientForm(null);
+    $("#fab-new-appt").onclick = () => openApptForm(null);
+  };
   const who = $("#who-profile");
   if (who) who.onclick = () => { state.view = "mais"; render(); window.scrollTo(0, 0); };
 }
@@ -1581,32 +1591,30 @@ function openApptForm(clienteId, preset) {
 /* ---------- Clientes / ficha ---------- */
 function clientesHtml() {
   const term = state.search.trim().toLowerCase();
-  const list = state.clientes.filter((c) => !term || c.nome.toLowerCase().includes(term));
+  const list = state.clientes
+    .filter((c) => !term || c.nome.toLowerCase().includes(term))
+    .slice().sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
   let html = '<input class="search" id="client-search" type="search" placeholder="Buscar cliente…" value="' +
     esc(state.search) + '">';
-  html += '<div class="row"><button class="btn btn-primary" id="new-client">+ Nova cliente</button></div>';
+  html += '<p class="small client-count">' + list.length +
+    (list.length === 1 ? " cliente" : " clientes") +
+    (term ? " com esse nome" : " na base") + " · toque numa cliente para abrir a ficha</p>";
   if (!list.length) {
     html += '<div class="card empty"><div class="big">♡</div><p>' +
       (state.clientes.length ? "Nenhuma cliente com esse nome." : "Nenhuma cliente ainda.") + "</p></div>";
   }
-  html += list.map((c) => {
-    const lv = lastVisit(c);
+  html += '<div class="client-list">' + list.map((c) => {
     const future = futureApptOf(c.id);
-    return '<div class="card"><h3>' + esc(c.nome) + "</h3>" +
-      '<div class="meta">' +
-      (c.tecnica_padrao ? esc(c.tecnica_padrao) + " · " : "") +
-      "retorno a cada " + (c.retorno_intervalo_dias || 21) + " dias" +
-      (lv ? " · última visita " + esc(fmtDate(lv)) : "") + "</div>" +
-      "<div>" +
-      (c.alergia ? '<span class="chip bad">Alergia: ' + esc(c.alergia) + "</span>" : "") +
-      (future ? '<span class="chip ok">Próximo: ' + esc(fmtDate(future.inicio)) + " " +
-        esc(fmtTime(future.inicio)) + "</span>" : '<span class="chip warn">Sem horário marcado</span>') +
-      "</div>" +
-      '<div class="row">' +
-      '<button class="btn btn-soft" data-client-open="' + c.id + '">Ficha</button>' +
-      '<button class="btn btn-soft" data-client-appt="' + c.id + '">Agendar</button>' +
-      '<button class="btn btn-soft" data-client-reparo="' + c.id + '">Reparo</button></div></div>';
-  }).join("");
+    const sub = [c.tecnica_padrao,
+      future ? "próximo " + fmtDate(future.inicio) + " " + fmtTime(future.inicio)
+        : "sem horário marcado"].filter(Boolean).join(" · ");
+    return '<button class="client-row" data-client-open="' + c.id + '">' +
+      '<span class="client-ini">' + esc(initialsOf(c.nome)) + "</span>" +
+      '<span class="client-main"><b>' + esc(c.nome) +
+      (c.alergia ? ' <span class="client-allergy" title="Alergia: ' + esc(c.alergia) + '">⚠</span>' : "") +
+       '</b><small class="' + (future ? "has-next" : "no-next") + '">' + esc(sub) + "</small></span>" +
+      '<span class="client-chev">›</span></button>';
+  }).join("") + "</div>";
   return html;
 }
 function bindClientes() {
@@ -1618,15 +1626,8 @@ function bindClientes() {
     const again = $("#client-search");
     if (again) { again.focus(); again.setSelectionRange(pos, pos); }
   };
-  const nc = $("#new-client"); if (nc) nc.onclick = () => openClientForm(null);
   document.querySelectorAll("[data-client-open]").forEach((b) => {
     b.onclick = () => openClientDetail(b.dataset.clientOpen);
-  });
-  document.querySelectorAll("[data-client-appt]").forEach((b) => {
-    b.onclick = () => openApptForm(b.dataset.clientAppt);
-  });
-  document.querySelectorAll("[data-client-reparo]").forEach((b) => {
-    b.onclick = () => openReparo(b.dataset.clientReparo);
   });
 }
 function openClientForm(cliente) {
