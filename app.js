@@ -1863,8 +1863,7 @@ function maisHtml() {
   return '<section class="profile-card">' + avatarHtml("avatar-lg") +
     '<div class="profile-info"><h2>' + esc(studio.nome || designerName() || "Minha agenda") + "</h2>" +
     (studio.nome && designerName() ? "<p>" + esc(designerName()) + "</p>" : "") +
-    "<p>" + esc(state.user.email || "") + "</p>" +
-    '<span class="chip salmon">Plano ' + (plano === "full" ? "Full" : "Básico") + "</span></div></section>" +
+    "<p>" + esc(state.user.email || "") + "</p></div></section>" +
     '<div class="stats profile-stats">' +
     '<div class="stat"><b>' + state.clientes.length + "</b><span>clientes na base</span></div>" +
     '<div class="stat"><b>' + hojeCount + "</b><span>atendimentos hoje</span></div>" +
@@ -1892,7 +1891,14 @@ function maisHtml() {
     '<input type="file" id="studio-logo" accept="image/*" hidden></label>' +
     (studio.logo ? '<button class="btn btn-ghost" id="studio-logo-remove">Remover logo</button>' : "") +
     '</div><div class="row"><button class="btn btn-primary" id="profile-save">Salvar perfil</button></div></div>' +
-    '<h2 class="sec">Planos</h2>' +
+    '<h2 class="sec">Meu plano</h2>' +
+    '<div class="card"><p class="small">Seu plano atual e os planos disponíveis ' +
+    "ficam guardados aqui, sem ficar aparecendo toda hora.</p>" +
+    '<div class="row"><button class="btn btn-soft" id="toggle-plans" aria-expanded="false">' +
+    "Ver meu plano e os planos disponíveis</button></div></div>" +
+    '<div id="plans-box" hidden>' +
+    '<div class="kv"><span>Seu plano atual</span><b>' +
+    (plano === "full" ? "Full" : "Básico") + "</b></div>" +
     planCard("essencial", "Básico", "R$ 19,90", [
       "Agenda do dia e retorno marcado na frente da cliente",
       "Lembrete pronto para WhatsApp",
@@ -1907,7 +1913,7 @@ function maisHtml() {
       "Tempo real e atraso de cada cliente aprendidos",
     ]) +
     '<p class="small">Sem fidelidade e sem multa. Reembolso em até 7 dias se não gostar. ' +
-    "Seus dados nunca ficam bloqueados.</p>" +
+    "Seus dados nunca ficam bloqueados.</p></div>" +
     '<h2 class="sec">Seus ajustes</h2>' +
     '<div class="card">' +
     '<div class="grid2"><div><label class="f">Começa às</label>' +
@@ -1933,7 +1939,6 @@ function maisHtml() {
     '<h2 class="sec">Sua conta</h2>' +
     '<div class="card"><div class="kv"><span>Nome</span><b>' + esc(designerName() || "—") + "</b></div>" +
     '<div class="kv"><span>E-mail de login</span><b>' + esc(state.user.email || "—") + "</b></div>" +
-    '<div class="kv"><span>Plano atual</span><b>' + (plano === "full" ? "Full" : "Básico") + "</b></div>" +
     '<div class="row"><button class="btn btn-soft" id="export-csv">Exportar minhas clientes</button></div>' +
     '<div class="row"><button class="btn btn-soft" id="load-examples2">Carregar clientes de exemplo</button></div>' +
     '<div class="row"><button class="btn btn-danger" id="delete-examples">Apagar clientes de exemplo</button></div>' +
@@ -1998,6 +2003,16 @@ function bindMais() {
     if (!saveStudioProfile({ nome: $("#studio-nome").value.trim() }))
       throw new Error("Nome salvo, mas o nome do estúdio não coube neste aparelho.");
   }, "Perfil salvo.");
+  const togglePlans = $("#toggle-plans");
+  if (togglePlans) togglePlans.onclick = () => {
+    const box = $("#plans-box");
+    if (!box) return;
+    box.hidden = !box.hidden;
+    togglePlans.setAttribute("aria-expanded", String(!box.hidden));
+    togglePlans.textContent = box.hidden ?
+      "Ver meu plano e os planos disponíveis" : "Esconder os planos";
+    if (!box.hidden) box.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   document.querySelectorAll("[data-plan]").forEach((b) => {
     b.onclick = () => act(async () => {
       const updated = await api("designers?id=eq." + q(state.user.id), {
