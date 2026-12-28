@@ -2007,8 +2007,7 @@ function openClientForm(cliente) {
       ">" + esc(o.nome) + "</option>").join("") + "</select>" +
     '<label class="f">Observações</label><textarea class="f" id="cf-obs">' + esc(c.observacoes || "") + "</textarea>" +
     '<div class="row"><button class="btn btn-primary" id="cf-save">' +
-    (cliente ? "Salvar ficha" : "Cadastrar cliente") + "</button></div>" +
-    (cliente ? '<div class="row"><button class="btn btn-danger" id="cf-delete">Apagar cliente</button></div>' : "")
+    (cliente ? "Salvar ficha" : "Cadastrar cliente") + "</button></div>"
   );
   $("#cf-save").onclick = () => act(async () => {
     const nome = $("#cf-nome").value.trim();
@@ -2032,17 +2031,6 @@ function openClientForm(cliente) {
     else await api("clientes", { method: "POST", body });
     closeModal();
   }, cliente ? "Ficha salva." : "Cliente cadastrada.");
-  const del = $("#cf-delete");
-  if (del) del.onclick = () => {
-    if (!confirm("Apagar " + cliente.nome + " da sua lista? Os atendimentos dela também saem da agenda.")) return;
-    act(async () => {
-      const now = new Date().toISOString();
-      await api("agendamentos?cliente_id=eq." + q(cliente.id) + "&deleted_at=is.null",
-        { method: "PATCH", body: { deleted_at: now } });
-      await api("clientes?id=eq." + q(cliente.id), { method: "PATCH", body: { deleted_at: now } });
-      closeModal();
-    }, "Cliente apagada.");
-  };
 }
 function evolucaoTempoHtml(clienteId) {
   const ev = evolucaoTempo(clienteId);
@@ -2050,6 +2038,61 @@ function evolucaoTempoHtml(clienteId) {
   return '<div class="kv"><span>Evolução do tempo</span><b>' +
     esc(ev.servico) + ": " +
     ev.duracoes.map(fmtDuracao).join(" → ") + "</b></div>";
+}
+
+/* Excluir cliente: soft delete. Sai da lista, horários futuros cancelados,
+   histórico passado fica no banco (fora das telas). */
+function futureApptsOf(clienteId) {
+  const now = Date.now();
+  return state.agendamentos.filter((a) =>
+    a.cliente_id === clienteId && !a.deleted_at &&
+    ["agendado", "confirmado"].includes(a.status) &&
+    new Date(a.inicio).getTime() >= now);
+}
+function pedidosPendentesDaCliente(cliente) {
+  const alvoIds = new Set(state.agendamentos
+    .filter((a) => a.cliente_id === cliente.id).map((a) => a.id));
+  const fone = String(cliente.whatsapp || "").replace(/\D/g, "");
+  return (state.link.pedidos || []).filter((p) =>
+    (p.status === "pendente" || p.status === "troca_perguntando") &&
+    (alvoIds.has(p.agendamento_alvo_id) ||
+      (fone && String(p.whatsapp || "").replace(/\D/g, "").endsWith(fone.slice(-9)))));
+}
+async function excluirCliente(cliente) {
+  const now = new Date().toISOString();
+  // Pedidos pendentes de troca envolvendo ela: recusar sem travar a exclusão.
+  for (const p of pedidosPendentesDaCliente(cliente)) {
+    try {
+      await api("pedidos_agendamento?id=eq." + q(p.id),
+        { method: "PATCH", body: { status: "recusado" } });
+    } catch (e) { /* link pode não estar ativado; segue a exclusão */ }
+  }
+  // Só os horários futuros saem; o passado fica preservado.
+  await api("agendamentos?cliente_id=eq." + q(cliente.id) +
+    "&deleted_at=is.null&inicio=gte." + q(now),
+    { method: "PATCH", body: { status: "cancelado", deleted_at: now } });
+  await api("clientes?id=eq." + q(cliente.id),
+    { method: "PATCH", body: { deleted_at: now } });
+}
+function openExcluirCliente(cliente) {
+  const futuros = futureApptsOf(cliente.id).length;
+  openModal(
+    "<h2>Excluir " + esc(cliente.nome) + "?</h2>" +
+    '<p class="sub">Ela sai da sua lista de clientes' +
+    (futuros
+      ? " e " + (futuros === 1 ? "o horário futuro dela é cancelado" :
+          "os " + futuros + " horários futuros dela são cancelados")
+      : "") +
+    ". Ela não recebe mais lembretes nem convites de encaixe.</p>" +
+    '<div class="row"><button class="btn btn-soft" id="del-back">Voltar</button></div>' +
+    '<div class="row"><button class="btn btn-danger" id="del-confirm">Excluir mesmo assim</button></div>'
+  );
+  $("#del-back").onclick = () => openClientDetail(cliente.id);
+  $("#del-confirm").onclick = () => act(async () => {
+    await excluirCliente(cliente);
+    closeModal();
+    state.view = "clientes";
+  }, "Cliente excluída.");
 }
 function openClientDetail(id) {
   const c = clienteById(id);
@@ -2084,11 +2127,13 @@ function openClientDetail(id) {
     (c.observacoes ? '<p class="small mt">' + esc(c.observacoes) + "</p>" : "") +
     '<div class="row"><button class="btn btn-primary" id="cd-appt">Agendar</button>' +
     '<button class="btn btn-soft" id="cd-edit">Editar ficha</button></div>' +
-    '<div class="row"><button class="btn btn-soft" id="cd-reparo">Reparo / garantia</button></div>'
+    '<div class="row"><button class="btn btn-soft" id="cd-reparo">Reparo / garantia</button></div>' +
+    '<div class="client-delete-row"><button class="client-delete-link" id="cd-delete">Excluir cliente</button></div>'
   );
   $("#cd-appt").onclick = () => openApptForm(id);
   $("#cd-edit").onclick = () => openClientForm(c);
   $("#cd-reparo").onclick = () => openReparo(id);
+  $("#cd-delete").onclick = () => openExcluirCliente(c);
 }
 /* Reparo: garantia, preço e encaixe rápido de 10–15 min. */
 function openReparo(clienteId) {

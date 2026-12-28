@@ -322,3 +322,6 @@ details.acc[open] .acc-chev{transform:rotate(90deg)}
 .pedido-row:last-child{border-bottom:none}
 .pedido-row .row{margin-top:8px}
 .link-url{word-break:break-all;background:var(--salmon-soft);border-radius:12px;padding:12px 14px;font-size:13px;font-weight:700;color:var(--salmon-dark)}
+
+.client-delete-row{text-align:center;margin-top:18px}
+.client-delete-link{background:none;border:none;color:var(--muted,#9a8a84);font-size:13px;text-decoration:underline;cursor:pointer;padding:6px}
