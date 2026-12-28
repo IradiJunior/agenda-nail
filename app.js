@@ -348,18 +348,31 @@ async function act(fn, okMsg) {
     toast(friendlyError(e));
   } finally { state.busy = false; }
 }
-/* Mensagem pronta e editável. Envio é SIMULADO: registra, não envia de verdade. */
+/* Mensagem pronta e editável. O botão abre a conversa no WhatsApp com o
+   texto preenchido; quem envia é a designer, tocando em enviar por lá. */
 function openMessage(title, cliente, text, onRegistered, extraButtonsHtml) {
+  const hasPhone = Boolean(whatsappLink(cliente, text));
   openModal(
     "<h2>" + esc(title) + "</h2>" +
     '<p class="sub">Mensagem pronta e editável para ' + esc(cliente.nome) +
-    ". Confira, edite se quiser e registre o envio.</p>" +
+    ". Confira, edite se quiser e abra o WhatsApp dela.</p>" +
     '<textarea class="f" id="msg-text">' + esc(text) + "</textarea>" +
+    (hasPhone
+      ? '<div class="row"><button class="btn btn-primary" id="msg-wa">Abrir WhatsApp com esta mensagem</button></div>'
+      : '<p class="small mt">Esta cliente ainda não tem WhatsApp cadastrado na ficha. ' +
+        "Copie a mensagem ou cadastre o número para abrir direto.</p>") +
     '<div class="row"><button class="btn btn-soft" id="msg-copy">Copiar mensagem</button></div>' +
-    '<div class="row"><button class="btn btn-primary" id="msg-send">Registrar envio no WhatsApp</button></div>' +
+    '<div class="row"><button class="btn btn-soft" id="msg-send">Já enviei — registrar</button></div>' +
     (extraButtonsHtml || "") +
-    '<p class="small mt">Nesta versão o envio é simulado: fica registrado aqui, nada é enviado de verdade ainda.</p>'
+    '<p class="small mt">O programa não envia sozinho: ele abre a conversa com o texto pronto ' +
+    "e você toca em enviar no WhatsApp.</p>"
   );
+  const waBtn = $("#msg-wa");
+  if (waBtn) waBtn.onclick = () => {
+    const link = whatsappLink(cliente, $("#msg-text").value);
+    const opened = link && window.open(link, "_blank", "noopener");
+    if (!opened) toast("O navegador bloqueou a abertura. Toque de novo ou copie a mensagem.");
+  };
   $("#msg-copy").onclick = async () => {
     try { await navigator.clipboard.writeText($("#msg-text").value); toast("Mensagem copiada."); }
     catch (e) { toast("Não consegui copiar. Selecione o texto e copie manualmente."); }
@@ -367,7 +380,7 @@ function openMessage(title, cliente, text, onRegistered, extraButtonsHtml) {
   $("#msg-send").onclick = () => act(async () => {
     if (onRegistered) await onRegistered($("#msg-text").value);
     closeModal();
-  }, "Envio registrado (simulado).");
+  }, "Envio registrado.");
 }
 
 /* ---------------- encaixe inteligente ---------------- */
@@ -467,8 +480,12 @@ function tabsHtml() {
     ["hoje", "✿", "Hoje"], ["agenda", "▦", "Agenda"], ["clientes", "♡", "Clientes"],
     ["resumo", "☰", "Resumo"], ["mais", "···", "Mais"],
   ];
+  const pendentes = pendingTomorrowConfirmations().length;
   return '<nav class="tabs">' + tabs.map(([v, ic, label]) =>
     '<button data-view="' + v + '" class="' + (state.view === v ? "on" : "") + '">' +
+    (v === "hoje" && pendentes
+      ? '<span class="tab-badge" aria-label="' + pendentes + ' confirmações de amanhã pendentes">' +
+        pendentes + "</span>" : "") +
     '<span class="ic">' + ic + "</span>" + label + "</button>").join("") + "</nav>";
 }
 function bindShell() {
@@ -495,6 +512,80 @@ function bindLogin() {
       toast("Endereço copiado.");
     } catch (e) { toast("Não consegui copiar automaticamente."); }
   };
+}
+
+/* ---------- aviso visível: confirmar as clientes de amanhã ---------- */
+function whatsappLink(cliente, text) {
+  let digits = String((cliente && cliente.whatsapp) || "").replace(/\D/g, "");
+  if (digits.startsWith("0")) digits = digits.slice(1);
+  if (digits.length === 10 || digits.length === 11) digits = "55" + digits;
+  if (digits.length < 12) return null;
+  return "https://wa.me/" + digits + "?text=" + encodeURIComponent(text);
+}
+function pendingTomorrowConfirmations() {
+  const tomorrow = addDays(startOfDay(new Date()), 1);
+  return activeAppts()
+    .filter((a) => sameDay(a.inicio, tomorrow) && !a.lembrete_1d_enviado_em && clienteById(a.cliente_id))
+    .sort((a, b) => new Date(a.inicio) - new Date(b.inicio));
+}
+function tomorrowNoticeHtml() {
+  const list = pendingTomorrowConfirmations();
+  if (!list.length) return "";
+  return '<section class="tomorrow-notice" aria-label="Clientes de amanhã para confirmar">' +
+    "<h2>🔔 Amanhã: " + list.length + " cliente" + (list.length === 1 ? "" : "s") +
+    " para confirmar</h2>" +
+    "<p>A mensagem já está pronta. Toque em <b>Abrir WhatsApp</b>, confira e envie por lá. " +
+    "Depois toque em <b>Já enviei</b> aqui para o aviso sair.</p>" +
+    list.map((a) => {
+      const c = clienteById(a.cliente_id);
+      const hasPhone = Boolean(whatsappLink(c, "oi"));
+      return '<div class="tomorrow-row"><div class="tomorrow-who"><b>' + esc(c.nome) +
+        "</b><span>amanhã às " + esc(fmtTime(a.inicio)) +
+        (a.servico ? " · " + esc(a.servico) : "") + "</span></div>" +
+        '<div class="tomorrow-actions">' +
+        (hasPhone
+          ? '<button class="btn btn-primary" data-wa-open="' + a.id + '">Abrir WhatsApp</button>'
+          : '<button class="btn btn-primary" data-wa-cadastrar="' + c.id + '">Cadastrar WhatsApp</button>') +
+        '<button class="btn btn-soft" data-wa-message="' + a.id + '">Ver mensagem</button>' +
+        '<button class="btn btn-ghost" data-wa-sent="' + a.id + '">Já enviei</button>' +
+        "</div></div>";
+    }).join("") + "</section>";
+}
+function bindTomorrowNotice() {
+  document.querySelectorAll("[data-wa-open]").forEach((b) => {
+    b.onclick = () => {
+      const a = state.agendamentos.find((x) => x.id === b.dataset.waOpen);
+      const c = a && clienteById(a.cliente_id);
+      if (!a || !c) return;
+      const link = whatsappLink(c, msgConfirmacao1(c, a));
+      if (!link) { toast("Cadastre o WhatsApp da " + c.nome + " primeiro."); openClientForm(c); return; }
+      const opened = window.open(link, "_blank", "noopener");
+      if (!opened) toast("O navegador bloqueou a abertura. Toque de novo ou use Ver mensagem para copiar.");
+      else toast("WhatsApp aberto com a mensagem pronta. Envie por lá e toque em Já enviei aqui.");
+    };
+  });
+  document.querySelectorAll("[data-wa-cadastrar]").forEach((b) => {
+    b.onclick = () => { const c = clienteById(b.dataset.waCadastrar); if (c) openClientForm(c); };
+  });
+  document.querySelectorAll("[data-wa-message]").forEach((b) => {
+    b.onclick = () => {
+      const a = state.agendamentos.find((x) => x.id === b.dataset.waMessage);
+      const c = a && clienteById(a.cliente_id);
+      if (!a || !c) return;
+      openMessage("Confirmar amanhã", c, msgConfirmacao1(c, a), async () => {
+        await api("agendamentos?id=eq." + q(a.id), {
+          method: "PATCH", body: { lembrete_1d_enviado_em: new Date().toISOString() },
+        });
+      });
+    };
+  });
+  document.querySelectorAll("[data-wa-sent]").forEach((b) => {
+    b.onclick = () => act(async () => {
+      await api("agendamentos?id=eq." + q(b.dataset.waSent), {
+        method: "PATCH", body: { lembrete_1d_enviado_em: new Date().toISOString() },
+      });
+    }, "Confirmação registrada. O aviso saiu.");
+  });
 }
 
 /* ---------- Hoje ---------- */
@@ -531,9 +622,8 @@ function alertsHtml() {
     if (!c) return;
     if (diff === 7 && !a.lembrete_7d_enviado_em) {
       html += reminderCard(a, c, "Lembrete de 1 semana", "lembrete_7d_enviado_em", msgRetorno7(c, a));
-    } else if (diff === 1 && !a.lembrete_1d_enviado_em) {
-      html += reminderCard(a, c, "Confirmar amanhã", "lembrete_1d_enviado_em", msgConfirmacao1(c, a));
     }
+    /* O lembrete de 1 dia aparece no aviso visível de amanhã, sem duplicar aqui. */
   });
   // Aniversários e anos de cliente
   state.clientes.forEach((c) => {
@@ -617,7 +707,8 @@ function apptCard(a) {
 }
 function hojeHtml() {
   const list = apptsOfDay(state.day);
-  let html = dateNavHtml();
+  let html = tomorrowNoticeHtml();
+  html += dateNavHtml();
   if (sameDay(state.day, new Date())) html += alertsHtml();
   html += '<h2 class="sec">' + (sameDay(state.day, new Date()) ? "Atendimentos de hoje" : "Atendimentos") + "</h2>";
   if (!state.clientes.length) {
@@ -648,6 +739,7 @@ function bindDateNav() {
   if (next) next.onclick = () => { state.day = addDays(state.day, 1); render(); };
 }
 function bindHoje() {
+  bindTomorrowNotice();
   bindDateNav(); bindApptActions(); bindAlerts();
   const fc = $("#first-client"); if (fc) fc.onclick = () => openClientForm(null);
   const imp = $("#import-ics-empty"); if (imp) imp.onclick = openImportIcs;
@@ -1113,7 +1205,8 @@ function agendaToolbarHtml() {
     "</div></div>";
 }
 function agendaHtml() {
-  let html = agendaToolbarHtml();
+  let html = tomorrowNoticeHtml();
+  html += agendaToolbarHtml();
   if (state.agendaMode === "semana") {
     html += weekGridHtml();
     return html;
@@ -1267,6 +1360,7 @@ function bindAgendaKeys() {
   });
 }
 function bindAgenda() {
+  bindTomorrowNotice();
   bindApptActions();
   bindAgendaKeys();
   const step = state.agendaMode === "semana" ? 7 : 1;

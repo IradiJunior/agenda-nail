@@ -53,7 +53,8 @@ nav.tabs{
   background:rgba(255,255,255,.96);border-top:1px solid var(--line);
   display:flex;padding:8px 6px calc(8px + env(safe-area-inset-bottom));z-index:40;backdrop-filter:blur(6px)
 }
-nav.tabs button{flex:1;padding:8px 2px;border-radius:14px;color:var(--muted);font-size:12px;font-weight:600}
+nav.tabs button{position:relative;flex:1;padding:8px 2px;border-radius:14px;color:var(--muted);font-size:12px;font-weight:600}
+.tab-badge{position:absolute;top:2px;right:calc(50% - 24px);min-width:20px;height:20px;padding:0 5px;border-radius:999px;background:#d9534f;color:#fff;font-size:11px;font-weight:800;line-height:20px;text-align:center;box-shadow:0 2px 8px rgba(190,60,50,.35)}
 nav.tabs button .ic{display:block;font-size:20px;line-height:1.1}
 nav.tabs button.on{background:var(--salmon-soft);color:var(--salmon-dark)}
 h2.sec{font-size:17px;font-weight:800;margin:24px 2px 10px}
@@ -194,3 +195,13 @@ body.wide{max-width:1180px}
   .btn.agenda-new{flex:1}
   .week-hint.keys{display:none}
 }
+
+/* ---------- aviso: confirmar clientes de amanhã ---------- */
+.tomorrow-notice{background:linear-gradient(160deg,#fff3ec,#fbeae5);border:1.5px solid var(--salmon);border-radius:22px;padding:18px;margin:14px 0;box-shadow:var(--shadow)}
+.tomorrow-notice h2{font-size:19px;font-weight:850;color:#9a4f3f}
+.tomorrow-notice>p{color:#8a6a5e;font-size:14px;margin:6px 0 12px}
+.tomorrow-row{background:#fff;border:1px solid var(--line);border-radius:16px;padding:12px;margin-top:10px}
+.tomorrow-who b{display:block;font-size:16px}
+.tomorrow-who span{color:var(--muted);font-size:13px}
+.tomorrow-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.tomorrow-actions .btn{flex:1;width:auto;min-width:118px;padding:12px 10px;font-size:14px}
