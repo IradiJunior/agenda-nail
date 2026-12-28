@@ -559,7 +559,8 @@ function whatsappLink(cliente, text) {
   if (digits.startsWith("0")) digits = digits.slice(1);
   if (digits.length === 10 || digits.length === 11) digits = "55" + digits;
   if (digits.length < 12) return null;
-  return "https://wa.me/" + digits + "?text=" + encodeURIComponent(text);
+  // api.whatsapp.com/send direto: o redirect do wa.me troca emoji por ◆
+  return "https://api.whatsapp.com/send?phone=" + digits + "&text=" + encodeURIComponent(text);
 }
 function pendingTomorrowConfirmations() {
   const tomorrow = addDays(startOfDay(new Date()), 1);
