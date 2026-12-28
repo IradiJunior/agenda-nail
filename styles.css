@@ -285,6 +285,8 @@ details.acc{background:var(--card);border:1px solid var(--line);border-radius:va
 details.acc summary{list-style:none;cursor:pointer;padding:16px 18px;font-size:17px;font-weight:800;display:flex;align-items:center;justify-content:space-between}
 details.acc summary::-webkit-details-marker{display:none}
 .acc-chev{color:var(--salmon-dark);font-size:22px;transition:transform .15s}
+.acc-badge{display:inline-block;min-width:20px;height:20px;padding:0 5px;border-radius:999px;background:#d9534f;color:#fff;font-size:11px;font-weight:800;line-height:20px;text-align:center;vertical-align:2px;box-shadow:0 2px 8px rgba(190,60,50,.35)}
+.pedidos-strip{display:block;width:100%;text-align:left;background:var(--salmon-soft);border:1px solid var(--line);border-radius:999px;padding:8px 14px;margin:0 0 10px;font-size:13px;font-weight:700;color:var(--salmon-dark);cursor:pointer}
 details.acc[open] .acc-chev{transform:rotate(90deg)}
 .acc-body{padding:0 14px 14px}
 .acc-body .card{box-shadow:none}

@@ -893,9 +893,18 @@ function apptCard(a) {
     "<div>" + statusChip + tipoChip + "</div>" + actions +
     "</div></div></div>";
 }
+/* Faixinha compacta: pedidos do link aguardando aprovação. */
+function pedidosNoticeHtml() {
+  const n = pendingPedidos().length;
+  if (!n) return "";
+  return '<button class="pedidos-strip" id="pedidos-strip">' +
+    '<span class="acc-badge">' + n + "</span> " +
+    (n === 1 ? "1 novo pedido de agendamento" : n + " novos pedidos de agendamento") +
+    " — toque para verificar ›</button>";
+}
 function hojeHtml() {
   const list = apptsOfDay(state.day);
-  let html = tomorrowNoticeHtml();
+  let html = pedidosNoticeHtml() + tomorrowNoticeHtml();
   html += dateNavHtml();
   if (sameDay(state.day, new Date())) html += alertsHtml();
   html += '<h2 class="sec">' + (sameDay(state.day, new Date()) ? "Atendimentos de hoje" : "Atendimentos") + "</h2>";
@@ -927,6 +936,15 @@ function bindDateNav() {
   if (next) next.onclick = () => { state.day = addDays(state.day, 1); render(); };
 }
 function bindHoje() {
+  const strip = $("#pedidos-strip");
+  if (strip) strip.onclick = () => {
+    if (!state.openSections) state.openSections = new Set();
+    state.openSections.add("Link de agendamento");
+    state.view = "mais";
+    render();
+    const sec = document.querySelector('details.acc[data-acc="Link de agendamento"]');
+    if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   bindTomorrowNotice();
   bindDateNav(); bindApptActions(); bindAlerts();
   const fc = $("#first-client"); if (fc) fc.onclick = () => openClientForm(null);
@@ -2015,8 +2033,12 @@ function accordionMais(html) {
     const title = parts[i].slice(0, end);
     const body = parts[i].slice(end + 5);
     const open = state.openSections && state.openSections.has(title) ? " open" : "";
+    const pedidos = title === "Link de agendamento" ? pendingPedidos().length : 0;
+    const badge = pedidos
+      ? ' <span class="acc-badge" aria-label="' + pedidos +
+        ' pedidos do link aguardando">' + pedidos + "</span>" : "";
     out += '<details class="acc" data-acc="' + esc(title) + '"' + open +
-      '><summary>' + title + '<span class="acc-chev">›</span></summary>' +
+      '><summary><span>' + title + badge + '</span><span class="acc-chev">›</span></summary>' +
       '<div class="acc-body">' + body + "</div></details>";
   }
   return out;
