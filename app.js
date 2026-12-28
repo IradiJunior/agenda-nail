@@ -2605,16 +2605,13 @@ function convitesHtml() {
     vencido: "vencido", cancelado: "cancelado" };
   const classe = { aguardando: "salmon", usado: "ok",
     vencido: "warn", cancelado: "bad" };
-  return '<h3 class="sec2">Link de uso único</h3>' +
-    '<p class="small">Para mandar para uma cliente específica: vale ' +
-    "<b>24 horas</b> e fecha sozinho depois que ela envia o pedido. " +
-    "Ela não consegue abrir de novo para ficar vigiando sua agenda.</p>" +
-    (prontos ? "" :
+  return (prontos ? "" :
       '<div class="alert">Para ativar o link de uso único, o dono do ' +
       "programa precisa rodar de novo o arquivo <b>link-agendamento.sql</b> " +
       "no SQL Editor do Supabase.</div>") +
     '<div class="row"><button class="btn btn-primary" id="convite-gerar">' +
     "Gerar link de uso único</button></div>" +
+    '<p class="small">Vale 24 horas e fecha depois que ela enviar o pedido.</p>' +
     (novoUrl
       ? '<p class="link-url">' + esc(novoUrl) + "</p>" +
         '<div class="row"><button class="btn btn-soft" id="convite-copy">' +
@@ -2660,13 +2657,14 @@ function linkHtml() {
   const dateVal = today.getFullYear() + "-" + pad(today.getMonth() + 1) + "-" + pad(today.getDate());
   return head + '<div class="card">' +
     '<p class="small">Gere um link de uso único para a cliente. Ela só ' +
-    "enxerga livre o que você liberar aqui embaixo; o resto aparece como " +
-    "<b>Ocupado</b>, sem nome de ninguém. O pedido dela cai aqui para você " +
-    "aprovar — nada é marcado sozinho.</p>" +
-    '<div class="row"><button class="btn btn-soft" id="link-toggle">' +
-    (ativo ? "Pausar os links de uso único" : "Ativar os links de uso único") + "</button></div>" +
-    (ativo ? "" : '<p class="small">Links pausados: nenhum convite abre enquanto estiver assim.</p>') +
+    "enxerga livre o que você liberar; o resto aparece <b>Ocupado</b>. " +
+    "O pedido cai aqui para você aprovar.</p>" +
     convitesHtml() +
+    '<div class="kv"><span class="small">' +
+    (ativo ? "Links de uso único ativos." :
+      "Pausado: nenhum convite abre até você ativar.") +
+    '</span><button class="btn btn-ghost" id="link-toggle">' +
+    (ativo ? "Pausar" : "Ativar") + "</button></div>" +
     "<h3 class=\"sec2\">Liberar horários</h3>" +
     '<label class="f" for="lib-data">Dia</label>' +
     '<input class="f" type="date" id="lib-data" value="' + dateVal + '">' +
