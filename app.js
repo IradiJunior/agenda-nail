@@ -2524,6 +2524,31 @@ function liberatedFreeStarts(durMin, ignoreApptId) {
    apenas em períodos liberados até o dia dela (antes ou no mesmo
    dia), nunca depois — ela não pode ficar sem manutenção nem
    atrasar. Ordenadas da mais perto do horário original. */
+/* Segunda perna da troca: quem pediu entra no horário da cliente
+   atual, mas com a duração do SERVIÇO QUE ELA PEDIU (inicio_desejado
+   até fim_desejado). Se esse serviço é mais longo que o horário e
+   invade o atendimento seguinte, a trava do banco recusa a criação
+   DEPOIS de mover a cliente atual — e o aviso genérico parecia culpar
+   o horário novo dela (bug real 28/12/2026: alvo 15h-16h30, próxima
+   cliente 16h45, serviço pedido de 2h até 17h). Por isso a troca só
+   anda se as DUAS pernas couberem. */
+function trocaPedidoConflito(pedido, alvo) {
+  if (!pedido || !alvo) return null;
+  const ini = new Date(pedido.inicio_desejado).getTime();
+  const fim = new Date(pedido.fim_desejado).getTime();
+  if (!(fim > ini)) return null;
+  return activeAppts().find((a) => a.id !== alvo.id &&
+    ini < new Date(a.fim).getTime() && new Date(a.inicio).getTime() < fim) || null;
+}
+function trocaNaoCabeMsg(pedido, alvo) {
+  const conflito = trocaPedidoConflito(pedido, alvo);
+  if (!conflito) return "";
+  return "O serviço pedido (" + (pedido.servico || "serviço") + ", até " +
+    fmtTime(pedido.fim_desejado) + ") não cabe no horário dela: bate com o " +
+    "atendimento das " + fmtTime(conflito.inicio) + ". Essa troca não dá " +
+    "para concluir assim — recuse o pedido ou peça para a cliente " +
+    "escolher um serviço mais curto ou outro horário.";
+}
 function trocaOpcoes(alvo) {
   if (!alvo) return [];
   const durAlvo = Math.round((new Date(alvo.fim) - new Date(alvo.inicio)) / 60000);
@@ -2589,13 +2614,16 @@ function linkHtml() {
           const alvo = p.tipo === "troca"
             ? state.agendamentos.find((a) => a.id === p.agendamento_alvo_id) : null;
           const dona = alvo && clienteById(alvo.cliente_id);
+          const naoCabe = p.tipo === "troca" && alvo ? trocaNaoCabeMsg(p, alvo) : "";
           const semAdiantar = p.tipo === "troca" && alvo && !trocaOpcoes(alvo).length;
           const alvoHtml = p.tipo === "troca"
             ? '<p class="small">Horário de <b>' +
               esc(dona ? dona.nome : "outra cliente") + "</b>" +
               (alvo && alvo.servico ? " · " + esc(alvo.servico) : "") +
               " · " + esc(pedidoQuando(p)) + "</p>" +
-              (semAdiantar
+              (naoCabe
+                ? '<p class="small"><b>Não cabe nesse horário:</b> ' + esc(naoCabe) + "</p>"
+                : semAdiantar
                 ? '<p class="small"><b>Sem opção de adiantar:</b> não há período ' +
                   "liberado antes do dia dela. Ela não pode atrasar, então a troca " +
                   "só é possível se você liberar um período anterior ao dia dela.</p>"
@@ -2607,7 +2635,7 @@ function linkHtml() {
           '<p class="small">' + esc(p.servico) + " · " + esc(fmtMoney(p.preco)) +
           " · " + esc(pedidoQuando(p)) + " · WhatsApp " + esc(p.whatsapp) + "</p>" +
           '<div class="row"><button class="btn btn-primary" data-pedido-ok="' + p.id + '"' +
-          (semAdiantar ? " disabled" : "") + ">" +
+          ((semAdiantar || naoCabe) ? " disabled" : "") + ">" +
           (p.tipo === "troca" ? "Aprovar e perguntar à outra cliente" : "Aprovar e agendar") +
           '</button></div><div class="row"><button class="btn btn-ghost" data-pedido-no="' +
           p.id + '">Recusar</button></div></div>';
@@ -2620,15 +2648,20 @@ function linkHtml() {
         trocas.map((p) => {
           const alvo = state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
           const dona = alvo && clienteById(alvo.cliente_id);
+          const naoCabe = alvo ? trocaNaoCabeMsg(p, alvo) : "";
           return '<div class="pedido-row"><b>' + esc(p.nome) + "</b> quer o horário de " +
             esc(pedidoQuando(p)) +
             (dona ? " (hoje é da " + esc(firstName(dona.nome)) + ")" : "") +
-            '<p class="small">Envie a mensagem pronta para a cliente do horário. ' +
-            "Se ela topar, registre o aceite aqui e o programa faz a troca.</p>" +
-            '<div class="row"><button class="btn btn-soft" data-troca-msg="' + p.id +
-            '">Mensagem pronta para a outra cliente</button></div>' +
-            '<div class="row"><button class="btn btn-primary" data-troca-aceite="' + p.id +
-            '">Ela topou — registrar a troca</button></div>' +
+            '<p class="small">' + esc(p.servico || "") + " · até " +
+            esc(fmtTime(p.fim_desejado)) + "</p>" +
+            (naoCabe
+              ? '<p class="small"><b>Não cabe nesse horário:</b> ' + esc(naoCabe) + "</p>"
+              : '<p class="small">Envie a mensagem pronta para a cliente do horário. ' +
+                "Se ela topar, registre o aceite aqui e o programa faz a troca.</p>" +
+                '<div class="row"><button class="btn btn-soft" data-troca-msg="' + p.id +
+                '">Mensagem pronta para a outra cliente</button></div>' +
+                '<div class="row"><button class="btn btn-primary" data-troca-aceite="' + p.id +
+                '">Ela topou — registrar a troca</button></div>') +
             '<div class="row"><button class="btn btn-ghost" data-pedido-no="' + p.id +
             '">Ela não topou / cancelar troca</button></div></div>';
         }).join("") + "</div>"
@@ -2692,6 +2725,10 @@ function bindLink() {
       if (!p) return;
       if (p.tipo === "troca") {
         const alvoTroca = state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
+        if (alvoTroca && trocaNaoCabeMsg(p, alvoTroca)) {
+          toast(trocaNaoCabeMsg(p, alvoTroca));
+          return;
+        }
         if (!alvoTroca || !trocaOpcoes(alvoTroca).length) {
           toast("Sem opção de adiantar: libere um período antes do dia dela primeiro.");
           return;
@@ -2725,6 +2762,7 @@ function bindLink() {
       const alvo = p && state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
       const dona = alvo && clienteById(alvo.cliente_id);
       if (!p || !alvo || !dona) { toast("Não achei a cliente desse horário."); return; }
+      if (trocaNaoCabeMsg(p, alvo)) { toast(trocaNaoCabeMsg(p, alvo)); return; }
       const opcoes = trocaOpcoes(alvo);
       if (!opcoes.length) {
         toast("Sem opção de adiantar: libere um período antes do dia dela. " +
@@ -2748,7 +2786,13 @@ async function abrirRegistrarTroca(pedidoId) {
   const p = (state.link.pedidos || []).find((x) => x.id === pedidoId);
   const alvo = p && state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
   if (!p || !alvo) { toast("Não achei o horário da troca."); return; }
-  const opcoes = trocaOpcoes(alvo).slice(0, 12);
+  if (trocaNaoCabeMsg(p, alvo)) {
+    closeModal();
+    toast(trocaNaoCabeMsg(p, alvo));
+    render();
+    return;
+  }
+  const opcoes = trocaOpcoes(alvo).slice(0, 12).sort((a, b) => a - b);
   if (!opcoes.length) {
     closeModal();
     toast("Sem opção de adiantar: libere um período antes do dia dela. " +
@@ -2772,6 +2816,10 @@ async function abrirRegistrarTroca(pedidoId) {
       const alvoFresco = pFresco &&
         state.agendamentos.find((a) => a.id === pFresco.agendamento_alvo_id);
       if (!pFresco || !alvoFresco) throw new Error("Não achei o horário da troca.");
+      if (trocaNaoCabeMsg(pFresco, alvoFresco)) {
+        closeModal(); render();
+        throw new Error(trocaNaoCabeMsg(pFresco, alvoFresco));
+      }
       if (!trocaSlotValido(alvoFresco, novoInicio)) {
         await abrirRegistrarTroca(pedidoId);
         throw new Error("Esse horário acabou de ficar ocupado. " +

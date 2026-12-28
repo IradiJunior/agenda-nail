@@ -128,6 +128,7 @@ if (typeof document !== "undefined") {
     troca_ja_pedida: "Você já pediu troca para esse horário. A profissional vai te responder no WhatsApp.",
     muitos_pedidos: "Você já fez vários pedidos. Aguarde a resposta da profissional no WhatsApp.",
     servico_invalido: "Escolha um serviço da lista, por favor.",
+    servico_nao_cabe: "Esse serviço é mais longo que esse horário e bate no próximo atendimento. Escolha um serviço mais curto ou outro horário.",
   };
 
   function dayLabel(d) {
