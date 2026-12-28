@@ -481,6 +481,32 @@ function avatarHtml(sizeClass) {
     esc(initialsOf(designerName())) + "</span>";
 }
 
+/* Tabela de preços da designer (por enquanto neste aparelho, como a logo). */
+const DEFAULT_SERVICES = [
+  { nome: "Manutenção fibra", preco: 180, duracao: 120 },
+  { nome: "Alongamento em gel", preco: 250, duracao: 150 },
+  { nome: "Banho de gel", preco: 200, duracao: 120 },
+  { nome: "Blindagem", preco: 180, duracao: 90 },
+  { nome: "Esmaltação em gel", preco: 120, duracao: 90 },
+];
+function pricesKey() { return "agenda-leve-precos:" + ((state.user && state.user.id) || "anon"); }
+function servicePrices() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(pricesKey()) || "null");
+    if (Array.isArray(saved) && saved.length) return saved;
+  } catch (e) { /* usa o padrão */ }
+  return DEFAULT_SERVICES.map((x) => Object.assign({}, x));
+}
+function saveServicePrices(list) {
+  try { localStorage.setItem(pricesKey(), JSON.stringify(list)); return true; }
+  catch (e) { return false; }
+}
+function priceForService(nome) {
+  const n = String(nome || "").trim().toLowerCase();
+  if (!n) return null;
+  return servicePrices().find((x) => x.nome.trim().toLowerCase() === n) || null;
+}
+
 /* ---------------- telas ---------------- */
 function render() {
   const root = $("#app");
@@ -1530,7 +1556,10 @@ function openApptForm(clienteId, preset) {
     '<input class="f" type="number" id="ap-dur" min="10" max="600" step="5" value="120"></div></div>' +
     '<label class="f">Horários livres</label><div id="ap-times"></div>' +
     '<div class="grid2"><div><label class="f">Serviço</label>' +
-    '<input class="f" id="ap-servico" placeholder="Manutenção fibra"></div>' +
+    '<select class="f" id="ap-servico">' +
+    servicePrices().map((sv) => '<option value="' + esc(sv.nome) + '">' +
+      esc(sv.nome) + " · " + esc(fmtMoney(sv.preco)) + "</option>").join("") +
+    '<option value="">Outro serviço</option></select></div>' +
     '<div><label class="f">Valor (R$)</label>' +
     '<input class="f" type="number" id="ap-valor" min="0" step="0.01" placeholder="150"></div></div>' +
     '<div class="row"><button class="btn btn-primary" id="ap-save" disabled>Agendar</button></div>'
@@ -1563,7 +1592,26 @@ function openApptForm(clienteId, preset) {
       };
     });
   }
-  $("#ap-cliente").onchange = () => { drawTimes.touched = false; drawTimes(); };
+  const applyService = () => {
+    const sv = priceForService($("#ap-servico").value);
+    if (sv) {
+      $("#ap-valor").value = sv.preco;
+      if (!drawTimes.touched) $("#ap-dur").value = sv.duracao;
+    }
+  };
+  $("#ap-servico").onchange = () => { applyService(); drawTimes(); };
+  $("#ap-cliente").onchange = () => {
+    drawTimes.touched = false;
+    const cliente = clienteById($("#ap-cliente").value);
+    const sv = cliente && priceForService(cliente.tecnica_padrao);
+    if (sv) $("#ap-servico").value = sv.nome;
+    applyService();
+    drawTimes();
+  };
+  { const cliente = clienteById(clienteId || $("#ap-cliente").value);
+    const sv = cliente && priceForService(cliente.tecnica_padrao);
+    if (sv) $("#ap-servico").value = sv.nome;
+    applyService(); }
   $("#ap-date").onchange = drawTimes;
   $("#ap-dur").onchange = () => { drawTimes.touched = true; drawTimes(); };
   drawTimes();
@@ -1917,6 +1965,20 @@ function maisHtml() {
     ]) +
     '<p class="small">Sem fidelidade e sem multa. Reembolso em até 7 dias se não gostar. ' +
     "Seus dados nunca ficam bloqueados.</p></div>" +
+    '<h2 class="sec">Preços</h2>' +
+    '<div class="card"><p class="small">Sua tabela de preços. Ao agendar, o programa ' +
+    "já preenche o valor e a duração pelo serviço escolhido. Você pode mudar quando quiser. " +
+    "Por enquanto fica guardada neste aparelho.</p>" +
+    servicePrices().map((sv, i) =>
+      '<div class="price-row" data-price-row="' + i + '">' +
+      '<input class="f price-name" value="' + esc(sv.nome) + '" placeholder="Serviço" aria-label="Nome do serviço">' +
+      '<input class="f price-val" type="number" min="0" step="0.01" value="' + Number(sv.preco || 0) + '" aria-label="Preço em reais">' +
+      '<input class="f price-dur" type="number" min="10" max="600" step="5" value="' + Number(sv.duracao || 120) + '" aria-label="Duração em minutos">' +
+      '<button class="btn btn-ghost price-del" data-price-del="' + i + '" aria-label="Apagar serviço">✕</button></div>'
+    ).join("") +
+    '<p class="small">Colunas: serviço · preço (R$) · duração (min)</p>' +
+    '<div class="row"><button class="btn btn-soft" id="price-add">+ Novo serviço</button>' +
+    '<button class="btn btn-primary" id="price-save">Salvar preços</button></div></div>' +
     '<h2 class="sec">Seus ajustes</h2>' +
     '<div class="card">' +
     '<div class="grid2"><div><label class="f">Começa às</label>' +
@@ -2032,6 +2094,34 @@ function bindMais() {
       });
       if (!updated.length) throw new Error("Não consegui trocar o plano. Atualize e tente de novo.");
     }, "Plano atualizado.");
+  });
+  const readPrices = () => Array.from(document.querySelectorAll("[data-price-row]")).map((row) => ({
+    nome: row.querySelector(".price-name").value.trim(),
+    preco: Math.max(0, Number(row.querySelector(".price-val").value) || 0),
+    duracao: Math.max(10, Math.min(600, Number(row.querySelector(".price-dur").value) || 120)),
+  })).filter((x) => x.nome);
+  const priceSave = $("#price-save");
+  if (priceSave) priceSave.onclick = () => {
+    const list = readPrices();
+    if (!list.length) { toast("Deixe pelo menos um serviço na tabela."); return; }
+    toast(saveServicePrices(list) ? "Preços salvos." : "Não consegui salvar os preços neste aparelho.");
+    render();
+  };
+  const priceAdd = $("#price-add");
+  if (priceAdd) priceAdd.onclick = () => {
+    const list = readPrices();
+    list.push({ nome: "Novo serviço", preco: 0, duracao: 120 });
+    saveServicePrices(list);
+    render();
+  };
+  document.querySelectorAll("[data-price-del]").forEach((b) => {
+    b.onclick = () => {
+      const list = readPrices();
+      list.splice(Number(b.dataset.priceDel), 1);
+      if (!list.length) { toast("Deixe pelo menos um serviço na tabela."); return; }
+      saveServicePrices(list);
+      render();
+    };
   });
   const save = $("#cfg-save");
   if (save) save.onclick = () => act(async () => {
