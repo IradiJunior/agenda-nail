@@ -279,3 +279,13 @@ header.top .who:hover{background:#fff}
 .price-row{display:grid;grid-template-columns:1fr 92px 76px 40px;gap:8px;align-items:center;margin-bottom:8px}
 .price-row .f{margin:0}
 .price-del{padding:10px 0}
+.profile-edit{width:auto;flex:none;margin-left:auto}
+.profile-info{flex:1}
+details.acc{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);margin:12px 0;overflow:hidden}
+details.acc summary{list-style:none;cursor:pointer;padding:16px 18px;font-size:17px;font-weight:800;display:flex;align-items:center;justify-content:space-between}
+details.acc summary::-webkit-details-marker{display:none}
+.acc-chev{color:var(--salmon-dark);font-size:22px;transition:transform .15s}
+details.acc[open] .acc-chev{transform:rotate(90deg)}
+.acc-body{padding:0 14px 14px}
+.acc-body .card{box-shadow:none}
+.sec2{font-size:17px;font-weight:800;margin:16px 2px 10px}

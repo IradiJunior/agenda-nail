@@ -1949,6 +1949,23 @@ function resumoHtml() {
 function bindResumo() {}
 
 /* ---------- Mais: planos, ajustes, conta ---------- */
+/* Mais em sanfona: cada seção fechada, toca para expandir. */
+function accordionMais(html) {
+  const parts = html.split('<h2 class="sec">');
+  if (parts.length < 2) return html;
+  let out = parts[0];
+  for (let i = 1; i < parts.length; i++) {
+    const end = parts[i].indexOf("</h2>");
+    const title = parts[i].slice(0, end);
+    const body = parts[i].slice(end + 5);
+    const open = state.openSections && state.openSections.has(title) ? " open" : "";
+    out += '<details class="acc" data-acc="' + esc(title) + '"' + open +
+      '><summary>' + title + '<span class="acc-chev">›</span></summary>' +
+      '<div class="acc-body">' + body + "</div></details>";
+  }
+  return out;
+}
+
 function maisHtml() {
   const plano = (state.designer && state.designer.plano) || "essencial";
   const cfg = state.config || {};
@@ -1966,7 +1983,7 @@ function maisHtml() {
   const shortcut = (id, icon, title, sub) =>
     '<button class="shortcut" id="' + id + '"><span class="shortcut-ic">' + icon +
     "</span><b>" + title + "</b><small>" + sub + "</small></button>";
-  return '<section class="profile-card">' + avatarHtml("avatar-lg") +
+  const maisBody = '<section class="profile-card">' + avatarHtml("avatar-lg") +
     '<div class="profile-info"><h2>' + esc(studio.nome || designerName() || "Minha agenda") + "</h2>" +
     (studio.nome && designerName() ? "<p>" + esc(designerName()) + "</p>" : "") +
     "<p>" + esc(state.user.email || "") + "</p></div>" +
@@ -1985,7 +2002,7 @@ function maisHtml() {
     shortcut("sc-resumo", "✿", "Resumo", "como foi a semana") +
     shortcut("sc-support", "?", "Suporte", "dúvida ou sugestão") +
     "</div>" +
-    '<div id="studio-box" hidden><h2 class="sec">Meu estúdio</h2>' +
+    '<div id="studio-box" hidden><h2 class="sec2">Meu estúdio</h2>' +
     '<div class="card"><div class="studio-row">' + avatarHtml("avatar-md") +
     '<div><b>' + esc(studio.nome || "Sua marca aqui") + "</b>" +
     '<p class="small">A logo e o nome do estúdio aparecem no topo do programa. ' +
@@ -2074,8 +2091,17 @@ function maisHtml() {
     '<div class="kv"><span>Seus dados</span><b>só você enxerga os seus</b></div></div>' +
     '<p class="small">Suas clientes são suas: exporte quando quiser. ' +
     "Este programa nunca apaga nada da sua Google Agenda.</p>";
+  return accordionMais(maisBody);
 }
 function bindMais() {
+  if (!state.openSections) state.openSections = new Set();
+  document.querySelectorAll("details.acc").forEach((d) => {
+    d.ontoggle = () => {
+      if (d.open) state.openSections.add(d.dataset.acc);
+      else state.openSections.delete(d.dataset.acc);
+    };
+  });
+
   const go = (view) => () => { state.view = view; render(); window.scrollTo(0, 0); };
   const sc = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
   sc("#sc-new-client", () => openClientForm(null));
@@ -2089,6 +2115,8 @@ function bindMais() {
     const box = $("#studio-box");
     if (!box) return;
     box.hidden = !box.hidden;
+    const acc = box.closest("details.acc");
+    if (acc && !box.hidden) acc.open = true;
     editProfile.setAttribute("aria-expanded", String(!box.hidden));
     editProfile.textContent = box.hidden ? "Editar" : "Fechar";
     if (!box.hidden) box.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -2139,6 +2167,8 @@ function bindMais() {
     const box = $("#plans-box");
     if (!box) return;
     box.hidden = !box.hidden;
+    const acc = box.closest("details.acc");
+    if (acc && !box.hidden) acc.open = true;
     togglePlans.setAttribute("aria-expanded", String(!box.hidden));
     togglePlans.textContent = box.hidden ?
       "Ver meu plano e os planos disponíveis" : "Esconder os planos";
