@@ -446,6 +446,41 @@ function openSlots() {
     .sort((a, b) => new Date(a.inicio) - new Date(b.inicio));
 }
 
+/* ---------------- perfil da designer / estúdio ----------------
+   Foto e nome vêm da conta Google; nome do estúdio e logo ficam
+   guardados neste aparelho (por conta) até ganharem coluna própria. */
+function profilePhotoUrl() {
+  const meta = (state.user && state.user.user_metadata) || {};
+  return meta.avatar_url || meta.picture || "";
+}
+function designerName() {
+  const meta = (state.user && state.user.user_metadata) || {};
+  return (state.designer && state.designer.nome) || meta.full_name || meta.name || "";
+}
+function initialsOf(name) {
+  const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "✿";
+  return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
+}
+function studioKey() { return "agenda-leve-studio:" + ((state.user && state.user.id) || "anon"); }
+function studioProfile() {
+  try { return JSON.parse(localStorage.getItem(studioKey()) || "{}") || {}; }
+  catch (e) { return {}; }
+}
+function saveStudioProfile(patch) {
+  const next = Object.assign({}, studioProfile(), patch);
+  try { localStorage.setItem(studioKey(), JSON.stringify(next)); return true; }
+  catch (e) { return false; }
+}
+function avatarHtml(sizeClass) {
+  const studio = studioProfile();
+  const img = studio.logo || profilePhotoUrl();
+  if (img) return '<img class="avatar ' + (sizeClass || "") + '" src="' + esc(img) +
+    '" alt="" referrerpolicy="no-referrer">';
+  return '<span class="avatar avatar-initials ' + (sizeClass || "") + '">' +
+    esc(initialsOf(designerName())) + "</span>";
+}
+
 /* ---------------- telas ---------------- */
 function render() {
   const root = $("#app");
@@ -461,8 +496,9 @@ function render() {
   root.innerHTML =
     '<header class="top"><div><h1>' + viewTitle() + "</h1>" +
     '<div class="small">' + esc(fmtDateLong(state.day)) + "</div></div>" +
-    '<div class="who">' + esc((state.designer && state.designer.nome) || "") + "<br>" +
-    esc(state.user.email || "") + "</div></header>" +
+    '<button class="who" id="who-profile" aria-label="Abrir meu perfil">' + avatarHtml("avatar-sm") +
+    '<span class="who-text"><b>' + esc(studioProfile().nome || designerName()) + "</b><small>" +
+    esc(state.user.email || "") + "</small></span></button></header>" +
     (state.error ? '<div class="alert bad">' + esc(state.error) +
       '<div class="row"><button class="btn btn-soft" id="retry">Tentar de novo</button></div></div>' : "") +
     (views[state.view] || hojeHtml)() +
@@ -493,6 +529,8 @@ function bindShell() {
   document.querySelectorAll("nav.tabs button").forEach((b) => {
     b.onclick = () => { state.view = b.dataset.view; render(); window.scrollTo(0, 0); };
   });
+  const who = $("#who-profile");
+  if (who) who.onclick = () => { state.view = "mais"; render(); window.scrollTo(0, 0); };
 }
 function loginHtml() {
   const redirect = location.origin + location.pathname;
@@ -1816,7 +1854,45 @@ function maisHtml() {
     (plano === key ? "" :
       '<div class="row"><button class="btn btn-primary" data-plan="' + key + '">Escolher ' + nome + "</button></div>") +
     "</div>";
-  return '<h2 class="sec">Planos</h2>' +
+  const studio = studioProfile();
+  const hojeCount = apptsOfDay(new Date()).length;
+  const pendentes = pendingTomorrowConfirmations().length;
+  const shortcut = (id, icon, title, sub) =>
+    '<button class="shortcut" id="' + id + '"><span class="shortcut-ic">' + icon +
+    "</span><b>" + title + "</b><small>" + sub + "</small></button>";
+  return '<section class="profile-card">' + avatarHtml("avatar-lg") +
+    '<div class="profile-info"><h2>' + esc(studio.nome || designerName() || "Minha agenda") + "</h2>" +
+    (studio.nome && designerName() ? "<p>" + esc(designerName()) + "</p>" : "") +
+    "<p>" + esc(state.user.email || "") + "</p>" +
+    '<span class="chip salmon">Plano ' + (plano === "full" ? "Full" : "Básico") + "</span></div></section>" +
+    '<div class="stats profile-stats">' +
+    '<div class="stat"><b>' + state.clientes.length + "</b><span>clientes na base</span></div>" +
+    '<div class="stat"><b>' + hojeCount + "</b><span>atendimentos hoje</span></div>" +
+    '<div class="stat"><b>' + pendentes + "</b><span>para confirmar amanhã</span></div>" +
+    '<div class="stat"><b>' + activeAppts().filter((a) => new Date(a.inicio) >= startOfDay(new Date())).length +
+    "</b><span>horários marcados</span></div></div>" +
+    '<h2 class="sec">Atalhos</h2><div class="shortcuts">' +
+    shortcut("sc-new-client", "♡", "Nova cliente", "cadastrar ficha") +
+    shortcut("sc-new-appt", "＋", "Agendar horário", "marcar cliente") +
+    shortcut("sc-clients", "☰", "Minhas clientes", state.clientes.length + " na base") +
+    shortcut("sc-agenda", "▦", "Ver agenda", "mês, semana e dia") +
+    shortcut("sc-resumo", "✿", "Resumo", "como foi a semana") +
+    shortcut("sc-support", "?", "Suporte", "dúvida ou sugestão") +
+    "</div>" +
+    '<h2 class="sec">Meu estúdio</h2>' +
+    '<div class="card"><div class="studio-row">' + avatarHtml("avatar-md") +
+    '<div><b>' + esc(studio.nome || "Sua marca aqui") + "</b>" +
+    '<p class="small">A logo e o nome do estúdio aparecem no topo do programa. ' +
+    "Por enquanto ficam guardados neste aparelho.</p></div></div>" +
+    '<label class="f">Seu nome</label><input class="f" id="profile-nome" value="' +
+    esc(designerName()) + '" placeholder="Seu nome">' +
+    '<label class="f">Nome do estúdio</label><input class="f" id="studio-nome" value="' +
+    esc(studio.nome || "") + '" placeholder="Ex.: Ingrid Freitas Nails">' +
+    '<div class="row"><label class="btn btn-soft file-btn">Enviar logo' +
+    '<input type="file" id="studio-logo" accept="image/*" hidden></label>' +
+    (studio.logo ? '<button class="btn btn-ghost" id="studio-logo-remove">Remover logo</button>' : "") +
+    '</div><div class="row"><button class="btn btn-primary" id="profile-save">Salvar perfil</button></div></div>' +
+    '<h2 class="sec">Planos</h2>' +
     planCard("essencial", "Básico", "R$ 19,90", [
       "Agenda do dia e retorno marcado na frente da cliente",
       "Lembrete pronto para WhatsApp",
@@ -1855,16 +1931,73 @@ function maisHtml() {
     "para melhorar o programa? Conte aqui, que a gente lê e responde pelo andamento.</p>" +
     '<div class="row"><button class="btn btn-primary" id="open-support">Suporte e sugestões</button></div></div>' +
     '<h2 class="sec">Sua conta</h2>' +
-    '<div class="card"><div class="kv"><span>Nome</span><b>' + esc((state.designer && state.designer.nome) || "—") + "</b></div>" +
-    '<div class="kv"><span>E-mail</span><b>' + esc(state.user.email || "—") + "</b></div>" +
+    '<div class="card"><div class="kv"><span>Nome</span><b>' + esc(designerName() || "—") + "</b></div>" +
+    '<div class="kv"><span>E-mail de login</span><b>' + esc(state.user.email || "—") + "</b></div>" +
+    '<div class="kv"><span>Plano atual</span><b>' + (plano === "full" ? "Full" : "Básico") + "</b></div>" +
     '<div class="row"><button class="btn btn-soft" id="export-csv">Exportar minhas clientes</button></div>' +
     '<div class="row"><button class="btn btn-soft" id="load-examples2">Carregar clientes de exemplo</button></div>' +
     '<div class="row"><button class="btn btn-danger" id="delete-examples">Apagar clientes de exemplo</button></div>' +
     '<div class="row"><button class="btn btn-ghost" id="sign-out">Sair da conta</button></div></div>' +
+    '<h2 class="sec">Sobre o programa</h2>' +
+    '<div class="card"><p class="reason">Feito para a nail designer não perder cliente: ' +
+    "agenda visual, retorno marcado na frente da cliente, lembrete pronto para o WhatsApp " +
+    "e encaixe inteligente quando alguém desmarca.</p>" +
+    '<div class="kv"><span>Suas clientes</span><b>são suas, exporte quando quiser</b></div>' +
+    '<div class="kv"><span>Sua Google Agenda</span><b>nada é apagado nem alterado</b></div>' +
+    '<div class="kv"><span>Seus dados</span><b>só você enxerga os seus</b></div></div>' +
     '<p class="small">Suas clientes são suas: exporte quando quiser. ' +
     "Este programa nunca apaga nada da sua Google Agenda.</p>";
 }
 function bindMais() {
+  const go = (view) => () => { state.view = view; render(); window.scrollTo(0, 0); };
+  const sc = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
+  sc("#sc-new-client", () => openClientForm(null));
+  sc("#sc-new-appt", () => openApptForm(null));
+  sc("#sc-clients", go("clientes"));
+  sc("#sc-agenda", go("agenda"));
+  sc("#sc-resumo", go("resumo"));
+  sc("#sc-support", openSupport);
+  const logoInput = $("#studio-logo");
+  if (logoInput) logoInput.onchange = () => {
+    const file = logoInput.files && logoInput.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const max = 320;
+        const scale = Math.min(1, max / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        const ok = saveStudioProfile({ logo: canvas.toDataURL("image/png") });
+        toast(ok ? "Logo guardada. Ela já aparece no topo." :
+          "Não consegui guardar a logo neste aparelho. Tente uma imagem menor.");
+        if (ok) render();
+      };
+      img.onerror = () => toast("Não consegui ler essa imagem. Tente outra logo.");
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  };
+  const logoRemove = $("#studio-logo-remove");
+  if (logoRemove) logoRemove.onclick = () => {
+    saveStudioProfile({ logo: "" });
+    toast("Logo removida.");
+    render();
+  };
+  const profileSave = $("#profile-save");
+  if (profileSave) profileSave.onclick = () => act(async () => {
+    const nome = $("#profile-nome").value.trim();
+    if (!nome) throw new Error("Informe seu nome.");
+    const updated = await api("designers?id=eq." + q(state.user.id), {
+      method: "PATCH", body: { nome },
+    });
+    if (!updated.length) throw new Error("Não consegui salvar o nome. Atualize e tente de novo.");
+    if (!saveStudioProfile({ nome: $("#studio-nome").value.trim() }))
+      throw new Error("Nome salvo, mas o nome do estúdio não coube neste aparelho.");
+  }, "Perfil salvo.");
   document.querySelectorAll("[data-plan]").forEach((b) => {
     b.onclick = () => act(async () => {
       const updated = await api("designers?id=eq." + q(state.user.id), {
