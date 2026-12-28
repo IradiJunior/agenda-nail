@@ -402,13 +402,23 @@ async function reload() {
 
 /* ---------------- consultas locais ---------------- */
 function clienteById(id) { return state.clientes.find((c) => c.id === id) || null; }
+/* Só estes aparecem nas telas de agenda (semana, mês, dia, Hoje,
+   contadores). Desmarcou/faltou/remarcar e soft-deleted somem da
+   grade — o horário vago continua existindo por dentro para a
+   sugestão de encaixe (openSlots), mas não vira bloco. Finalizado
+   continua visível como feito. */
+function visibleAppt(a) {
+  return !a.deleted_at &&
+    ["agendado", "confirmado", "finalizado"].includes(a.status);
+}
 function apptsOfDay(day) {
   return state.agendamentos
-    .filter((a) => sameDay(a.inicio, day))
+    .filter((a) => visibleAppt(a) && sameDay(a.inicio, day))
     .sort((a, b) => new Date(a.inicio) - new Date(b.inicio));
 }
 function activeAppts() {
-  return state.agendamentos.filter((a) => ["agendado", "confirmado"].includes(a.status));
+  return state.agendamentos.filter((a) =>
+    !a.deleted_at && ["agendado", "confirmado"].includes(a.status));
 }
 function futureApptOf(clienteId) {
   const now = Date.now();
@@ -664,6 +674,7 @@ function openSlots() {
   const dismissed = new Set(dismissedSlots());
   const now = Date.now();
   return state.agendamentos.filter((a) =>
+    !a.deleted_at && clienteById(a.cliente_id) &&
     ["desmarcou", "faltou"].includes(a.status) &&
     new Date(a.fim).getTime() > now && !dismissed.has(a.id))
     .sort((a, b) => new Date(a.inicio) - new Date(b.inicio));
@@ -1467,6 +1478,7 @@ function weekHourRange(days) {
   if (!Number.isFinite(endHour)) endHour = 19;
   const weekStart = days[0].getTime(), weekEnd = addDays(days[6], 1).getTime();
   state.agendamentos.forEach((a) => {
+    if (!visibleAppt(a)) return;
     const ini = new Date(a.inicio), fim = new Date(a.fim);
     if (fim.getTime() <= weekStart || ini.getTime() >= weekEnd) return;
     startHour = Math.min(startHour, ini.getHours());
@@ -2090,6 +2102,14 @@ async function excluirCliente(cliente) {
     }
     throw e;
   }
+  /* Horário futuro dela que já estava desmarcou/faltou/remarcar
+     (ex.: designer clicou Desmarcou antes de excluir) também sai
+     de cena, senão sobra bloco/sugestão com nome genérico. */
+  try {
+    await api("agendamentos?cliente_id=eq." + q(cliente.id) +
+      "&deleted_at=is.null&status=in.(desmarcou,faltou,remarcar)&inicio=gte." + q(now),
+      { method: "PATCH", body: { deleted_at: now } });
+  } catch (e) { /* telas já filtram inativos; exclusão já concluída */ }
   // Exclusão feita: agora sim recusa pedidos pendentes envolvendo ela.
   for (const p of pedidosPendentesDaCliente(cliente)) {
     try {
