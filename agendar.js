@@ -244,7 +244,7 @@ if (typeof document !== "undefined") {
     horario_ocupado: "Outra cliente acabou de pedir esse horário. Escolha outro, por favor.",
     horario_sem_troca: "Esse horário não aceita pedido de troca. Escolha um horário livre.",
     troca_ja_pedida: "Você já pediu troca para esse horário. A profissional vai te responder no WhatsApp.",
-    muitos_pedidos: "Você já fez vários pedidos. Aguarde a resposta da profissional no WhatsApp.",
+    muitos_pedidos: "Você já tem pedidos aguardando resposta. A profissional vai te chamar no WhatsApp, tá? 💅",
     servico_invalido: "Escolha um serviço da lista, por favor.",
     convite_usado: "Esse link já foi usado. Peça um novo para a profissional pelo WhatsApp.",
     convite_vencido: "Esse link venceu. Peça um novo para a profissional pelo WhatsApp.",
