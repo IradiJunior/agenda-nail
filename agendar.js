@@ -89,6 +89,36 @@ function daySegments(data, day) {
   return segs;
 }
 
+/* Grade de EXIBIÇÃO: como numa agenda de verdade, todo ocupado é
+   igual — real, de fachada e respiro viram um bloco contínuo só,
+   sem selo nenhum entregando qual é qual. Livre só aparece onde
+   há começo que cabe no serviço escolhido. Os alvos de troca
+   (inícios reais futuros) vão escondidos no bloco fundido e só
+   aparecem se a cliente tocar pedindo troca. */
+function displaySegments(data, service, day, nowMs) {
+  const now = nowMs || Date.now();
+  const slots = freeSlots(data, service, day, now);
+  const out = [];
+  daySegments(data, day).forEach((seg) => {
+    const starts = seg.tipo === "livre"
+      ? slots.filter((s) => s.getTime() >= seg.inicio && s.getTime() < seg.fim)
+        .map((s) => s.getTime())
+      : [];
+    const tipo = starts.length ? "livre" : "ocupado";
+    const alvos = seg.tipo === "ocupado_real" && seg.alvoInicio > now
+      ? [seg.alvoInicio] : [];
+    const last = out[out.length - 1];
+    if (last && last.tipo === tipo && last.fim === seg.inicio) {
+      last.fim = seg.fim;
+      last.starts = last.starts.concat(starts);
+      alvos.forEach((a) => { if (!last.alvos.includes(a)) last.alvos.push(a); });
+    } else {
+      out.push({ tipo, inicio: seg.inicio, fim: seg.fim, starts, alvos });
+    }
+  });
+  return out;
+}
+
 /* Link de uso único morto (usado/vencido/cancelado): tela amigável,
    sem agenda nenhuma. Null para qualquer outro erro. */
 function mensagemConviteMorto(erro, nome) {
@@ -108,8 +138,8 @@ function mensagemConviteMorto(erro, nome) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { freeSlots, daySegments, slotBlocked, workWindow, fmtTime,
-    mensagemConviteMorto };
+  module.exports = { freeSlots, daySegments, displaySegments, slotBlocked,
+    workWindow, fmtTime, mensagemConviteMorto };
 }
 
 /* ---------------- página (só no navegador) ---------------- */
@@ -170,8 +200,7 @@ if (typeof document !== "undefined") {
     const data = pub.data;
     if (!data) return;
     const slots = freeSlots(data, pub.service, pub.day);
-    const slotSet = new Set(slots.map((s) => s.getTime()));
-    const segs = daySegments(data, pub.day);
+    const segs = displaySegments(data, pub.service, pub.day);
     const days = Array.from({ length: 14 }, (_, i) => addDays(startOfDay(new Date()), i));
     root.innerHTML =
       '<section class="pub-head"><div class="flower">✿</div>' +
@@ -192,28 +221,23 @@ if (typeof document !== "undefined") {
       ).join("") + "</div>" +
       '<h2 class="sec">Horários de ' + esc(dayLabel(pub.day)) + "</h2>" +
       '<div class="pub-grid">' +
-      segs.map((seg) => {
+      segs.map((seg, i) => {
         const label = fmtTime(seg.inicio) + "–" + fmtTime(seg.fim);
         if (seg.tipo === "livre") {
-          const starts = slots.filter((s) =>
-            s.getTime() >= seg.inicio && s.getTime() < seg.fim);
-          if (!starts.length)
-            return '<div class="pub-seg ocupado"><span>' + label + '</span><b>Ocupado</b></div>';
           return '<div class="pub-seg livre"><span>' + label + '</span><div class="pub-slots">' +
-            starts.map((s) =>
-              '<button type="button" class="pub-slot" data-slot="' + s.getTime() + '">' +
+            seg.starts.map((s) =>
+              '<button type="button" class="pub-slot" data-slot="' + s + '">' +
               fmtTime(s) + "</button>").join("") + "</div></div>";
         }
-        if (seg.tipo === "ocupado_real" && seg.fim > Date.now()) {
-          return '<button type="button" class="pub-seg ocupado real" data-troca="' +
-            seg.alvoInicio + '"><span>' + label +
-            '</span><b>Ocupado</b><small>tocar para pedir troca</small></button>';
-        }
-        return '<div class="pub-seg ocupado"><span>' + label + '</span><b>Ocupado</b></div>';
+        // Todo ocupado é idêntico: mesmo visual, sem selo nenhum.
+        return '<button type="button" class="pub-seg ocupado" data-ocupado="' + i +
+          '"><span>' + label + '</span><b>Ocupado</b></button>';
       }).join("") + "</div>" +
+      '<p class="small pub-troca-dica">Precisa muito de um horário ocupado? ' +
+      "Toque nele para pedir uma troca 💅</p>" +
       (slots.length ? "" :
         '<p class="small">Nenhum horário livre neste dia para este serviço. ' +
-        "Tente outro dia ou toque num horário ocupado para pedir troca.</p>") +
+        "Tente outro dia — ou toque num horário ocupado para pedir uma troca.</p>") +
       '<div id="pub-form"></div>' +
       '<p class="small pub-foot">Seu nome e WhatsApp vão só para a profissional. ' +
       "Nenhuma outra cliente vê seus dados.</p>";
@@ -226,10 +250,46 @@ if (typeof document !== "undefined") {
     document.querySelectorAll("[data-slot]").forEach((b) => {
       b.onclick = () => { pub.choice = { tipo: "agendamento", inicio: Number(b.dataset.slot) }; renderForm(); };
     });
-    document.querySelectorAll("[data-troca]").forEach((b) => {
-      b.onclick = () => { pub.choice = { tipo: "troca", inicio: Number(b.dataset.troca) }; renderForm(); };
+    document.querySelectorAll("[data-ocupado]").forEach((b) => {
+      b.onclick = () => tocarOcupado(segs[Number(b.dataset.ocupado)]);
     });
     if (pub.choice) renderForm();
+  }
+  /* Toque num bloco ocupado: se dentro dele há atendimento de
+     verdade, abre o pedido de troca (com escolha do horário
+     quando o bloco fundido tem mais de um); se não há, aviso
+     gentil e genérico, sem gerar pedido nem revelar nada. */
+  function tocarOcupado(seg) {
+    const box = $("#pub-form");
+    if (!box || !seg) return;
+    if (!seg.alvos.length) {
+      pub.choice = null;
+      box.innerHTML = '<div class="card pub-form"><p class="small">' +
+        "Esse horário não pode ser trocado 💅 Escolha um horário livre " +
+        "aqui em cima ou tente outro dia.</p></div>";
+      box.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (seg.alvos.length === 1) {
+      pub.choice = { tipo: "troca", inicio: seg.alvos[0] };
+      renderForm();
+      return;
+    }
+    pub.choice = null;
+    box.innerHTML = '<div class="card pub-form"><h3>Qual horário você precisa?</h3>' +
+      '<p class="small">Toque no horário que você quer pedir para trocar. ' +
+      "A profissional pergunta para a cliente dele e te responde no WhatsApp.</p>" +
+      '<div class="pub-slots pub-alvos">' +
+      seg.alvos.map((a) =>
+        '<button type="button" class="pub-slot" data-alvo="' + a + '">' +
+        fmtTime(a) + "</button>").join("") + "</div></div>";
+    box.scrollIntoView({ behavior: "smooth", block: "start" });
+    box.querySelectorAll("[data-alvo]").forEach((b) => {
+      b.onclick = () => {
+        pub.choice = { tipo: "troca", inicio: Number(b.dataset.alvo) };
+        renderForm();
+      };
+    });
   }
   function renderForm() {
     const box = $("#pub-form");
