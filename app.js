@@ -2417,17 +2417,26 @@ function linkHtml() {
     (pendentes.length ? ' <span class="chip salmon">' + pendentes.length + "</span>" : "") +
     "</h3>" +
     (pendentes.length
-      ? pendentes.map((p) =>
-          '<div class="pedido-row"><b>' + esc(p.nome) + "</b> " +
+      ? pendentes.map((p) => {
+          const alvo = p.tipo === "troca"
+            ? state.agendamentos.find((a) => a.id === p.agendamento_alvo_id) : null;
+          const dona = alvo && clienteById(alvo.cliente_id);
+          const alvoHtml = p.tipo === "troca"
+            ? '<p class="small">Horário de <b>' +
+              esc(dona ? dona.nome : "outra cliente") + "</b>" +
+              (alvo && alvo.servico ? " · " + esc(alvo.servico) : "") +
+              " · " + esc(pedidoQuando(p)) + "</p>" : "";
+          return '<div class="pedido-row"><b>' + esc(p.nome) + "</b> " +
           '<span class="chip ' + (p.tipo === "troca" ? "warn" : "salmon") + '">' +
           (p.tipo === "troca" ? "pediu troca" : "quer agendar") + "</span>" +
+          alvoHtml +
           '<p class="small">' + esc(p.servico) + " · " + esc(fmtMoney(p.preco)) +
           " · " + esc(pedidoQuando(p)) + " · WhatsApp " + esc(p.whatsapp) + "</p>" +
           '<div class="row"><button class="btn btn-primary" data-pedido-ok="' + p.id + '">' +
           (p.tipo === "troca" ? "Aprovar e perguntar à outra cliente" : "Aprovar e agendar") +
           '</button></div><div class="row"><button class="btn btn-ghost" data-pedido-no="' +
-          p.id + '">Recusar</button></div></div>'
-        ).join("")
+          p.id + '">Recusar</button></div></div>';
+        }).join("")
       : '<p class="small">Nenhum pedido novo. Quando uma cliente pedir pelo link, ' +
         "ele aparece aqui e o número acende na aba Mais.</p>") +
     "</div>" +
