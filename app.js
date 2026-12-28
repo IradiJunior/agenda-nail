@@ -302,6 +302,7 @@ async function loadAll() {
   state.agendamentos = agendamentos;
   state.atendimentos = atendimentos;
   state.recusas = recusas;
+  await syncCalcOnLoad();
   await loadLinkData();
 }
 /* Link público: carrega separado para não derrubar o programa
@@ -792,60 +793,367 @@ function priceForService(nome) {
   return servicePrices().find((x) => x.nome.trim().toLowerCase() === n) || null;
 }
 
-/* Calculadora de preço: custo dos produtos + gastos fixos -> ganho por hora. */
+/* Calculadora de preço + Meus materiais.
+   Sem "meta de ganho por hora": era um número abstrato que ela
+   não sabia preencher e gerava veredito falso. Mostra o ganho
+   por hora REAL de cada serviço; a meta opcional é concreta:
+   "quanto você quer tirar por mês?".
+   Materiais: catálogo simples (sem estoque/validade). Consumível
+   rende X clientes; equipamento dura X meses e o valor é dividido
+   pelos atendimentos do período, nunca entra inteiro numa cliente.
+   Guarda no banco em configuracoes.mensagens.calculadora (jsonb,
+   sem SQL novo, mesmo padrão das sumidas) e neste aparelho. */
+const MATERIAL_SUGESTOES = [
+  { nome: "Gel construtor", tipo: "uso" }, { nome: "Gel base / base coat", tipo: "uso" },
+  { nome: "Top coat", tipo: "uso" }, { nome: "Primer / desidratador", tipo: "uso" },
+  { nome: "Prep", tipo: "uso" }, { nome: "Lixa", tipo: "uso" },
+  { nome: "Broca", tipo: "uso" }, { nome: "Molde", tipo: "uso" },
+  { nome: "Tips", tipo: "uso" }, { nome: "Fibra de vidro", tipo: "uso" },
+  { nome: "Esmalte em gel", tipo: "uso" }, { nome: "Removedor / acetona", tipo: "uso" },
+  { nome: "Algodão", tipo: "uso" }, { nome: "Palito de laranjeira", tipo: "uso" },
+  { nome: "Luvas", tipo: "uso" }, { nome: "Máscara", tipo: "uso" },
+  { nome: "Álcool 70", tipo: "uso" }, { nome: "Óleo de cutícula", tipo: "uso" },
+  { nome: "Motor", tipo: "equip" }, { nome: "Cabine", tipo: "equip" },
+  { nome: "Aspirador / coletor de pó", tipo: "equip" }, { nome: "Luminária", tipo: "equip" },
+  { nome: "Alicate", tipo: "equip" }, { nome: "Espátula", tipo: "equip" },
+];
+const FIXO_SUGESTOES = ["Aluguel", "Luz", "Internet", "Limpeza", "Água", "Telefone"];
 function calcKey() { return "agenda-leve-calc:" + ((state.user && state.user.id) || "anon"); }
+function numCalc(v, min, max) {
+  const n = Number(String(v == null ? "" : v).replace(",", "."));
+  if (!isFinite(n)) return 0;
+  return Math.max(min || 0, Math.min(max || 1e9, n));
+}
+/* Aceita o formato antigo {material, fixos, clientesDia, diasMes,
+   metaHora} e preserva os valores dela; metaHora antiga é
+   descartada de propósito (não vira meta mensal inventada). */
+function normalizeCalc(raw) {
+  const r = (raw && typeof raw === "object") ? raw : {};
+  const materiais = (Array.isArray(r.materiais) ? r.materiais : []).map((m, i) => ({
+    id: String((m && m.id) || ("m" + i)),
+    nome: String((m && m.nome) || "").trim(),
+    tipo: m && m.tipo === "equip" ? "equip" : "uso",
+    valor: numCalc(m && m.valor),
+    rende: numCalc(m && m.rende),
+    duraMeses: numCalc(m && m.duraMeses),
+  })).filter((m) => m.nome);
+  const fixosItens = (Array.isArray(r.fixosItens) ? r.fixosItens : []).map((f) => ({
+    nome: String((f && f.nome) || "").trim(), valor: numCalc(f && f.valor),
+  })).filter((f) => f.nome);
+  return {
+    material: r.material == null ? 25 : numCalc(r.material),
+    fixos: r.fixos == null ? 800 : numCalc(r.fixos),
+    fixosItens,
+    clientesDia: Math.max(1, Math.min(30, numCalc(r.clientesDia) || 5)),
+    diasMes: Math.max(1, Math.min(31, numCalc(r.diasMes) || 22)),
+    querMes: numCalc(r.querMes),
+    materiais,
+    atualizado_em: r.atualizado_em || null,
+  };
+}
+/* Banco x aparelho: vale o mais recente; sem carimbo dos dois
+   lados, o banco manda (é o que sincroniza entre aparelhos). */
+function mergeCalcData(doBanco, doAparelho) {
+  if (!doBanco && !doAparelho) return normalizeCalc(null);
+  if (!doBanco) return normalizeCalc(doAparelho);
+  if (!doAparelho) return normalizeCalc(doBanco);
+  const tb = Date.parse(doBanco.atualizado_em || "") || 0;
+  const ta = Date.parse(doAparelho.atualizado_em || "") || 0;
+  return normalizeCalc(ta > tb ? doAparelho : doBanco);
+}
+function calcDoAparelho() {
+  try { return JSON.parse(localStorage.getItem(calcKey()) || "null"); }
+  catch (e) { return null; }
+}
 function priceCalc() {
-  const base = { material: 25, fixos: 800, clientesDia: 5, diasMes: 22, metaHora: 50 };
-  try { return Object.assign(base, JSON.parse(localStorage.getItem(calcKey()) || "{}")); }
-  catch (e) { return base; }
+  const doBanco = state.config && state.config.mensagens &&
+    state.config.mensagens.calculadora;
+  return mergeCalcData(doBanco || null, calcDoAparelho());
 }
-function savePriceCalc(v) {
-  try { localStorage.setItem(calcKey(), JSON.stringify(v)); return true; }
-  catch (e) { return false; }
+async function savePriceCalc(v) {
+  const dados = normalizeCalc(Object.assign({}, v,
+    { atualizado_em: new Date().toISOString() }));
+  let local = false;
+  try { localStorage.setItem(calcKey(), JSON.stringify(dados)); local = true; }
+  catch (e) { /* segue para o banco */ }
+  let banco = false;
+  try {
+    const mensagens = Object.assign({}, (state.config && state.config.mensagens) || {},
+      { calculadora: dados });
+    const updated = await api("configuracoes?designer_id=eq." + q(state.user.id), {
+      method: "PATCH", body: { mensagens },
+    });
+    if (updated[0]) state.config = updated[0];
+    else if (state.config) state.config.mensagens = mensagens;
+    banco = true;
+  } catch (e) {
+    console.error("[agenda] calculadora guardada só no aparelho:", e);
+    if (state.config) state.config.mensagens = Object.assign({},
+      state.config.mensagens || {}, { calculadora: dados });
+  }
+  return { local, banco, dados };
 }
-function calcRows() {
-  const c = priceCalc();
+/* Ao carregar: se só existe neste aparelho (formato antigo ou
+   salvamento sem rede), sobe para o banco para sincronizar. */
+async function syncCalcOnLoad() {
+  try {
+    const doBanco = state.config && state.config.mensagens &&
+      state.config.mensagens.calculadora;
+    const doAparelho = calcDoAparelho();
+    if (!doAparelho) return;
+    const tb = Date.parse((doBanco && doBanco.atualizado_em) || "") || 0;
+    const ta = Date.parse(doAparelho.atualizado_em || "") || 0;
+    if (!doBanco || ta > tb) await savePriceCalc(normalizeCalc(doAparelho));
+  } catch (e) { /* reserva no aparelho continua valendo */ }
+}
+function materialCustoAtend(m, atendMes) {
+  if (!m || !(m.valor > 0)) return 0;
+  if (m.tipo === "equip") {
+    if (!(m.duraMeses > 0)) return 0;
+    return m.valor / (m.duraMeses * Math.max(1, atendMes || 1));
+  }
+  if (!(m.rende > 0)) return 0;
+  return m.valor / m.rende;
+}
+function materialCompleto(m) { return materialCustoAtend(m, 1) > 0; }
+function calcResumo(c) {
   const atendMes = Math.max(1, c.clientesDia * c.diasMes);
-  const fixoPorAtend = c.fixos / atendMes;
-  return servicePrices().map((sv) => {
-    const custo = c.material + fixoPorAtend;
+  const itens = c.materiais.map((m) => ({
+    nome: m.nome, tipo: m.tipo, custo: materialCustoAtend(m, atendMes),
+    completo: materialCompleto(m),
+  }));
+  const comCusto = itens.filter((i) => i.custo > 0);
+  const materialDetalhado = comCusto.reduce((s, i) => s + i.custo, 0);
+  const detalhado = comCusto.length > 0;
+  const material = detalhado ? materialDetalhado : c.material;
+  const fixosItensTotal = c.fixosItens.reduce((s, f) => s + f.valor, 0);
+  const fixos = fixosItensTotal > 0 ? fixosItensTotal : c.fixos;
+  return {
+    atendMes, itens, detalhado, material, materialDetalhado,
+    incompletos: itens.filter((i) => !i.completo).length,
+    fixos, fixosDetalhado: fixosItensTotal > 0,
+    fixoPorAtend: fixos / atendMes,
+    sobraNecessaria: c.querMes > 0 ? c.querMes / atendMes : null,
+  };
+}
+function calcRows(c, servicos) {
+  c = c || priceCalc();
+  const r = calcResumo(c);
+  const custo = r.material + r.fixoPorAtend;
+  return (servicos || servicePrices()).map((sv) => {
     const horas = Math.max(0.25, (sv.duracao || 120) / 60);
-    const lucro = sv.preco - custo;
-    const ganhoHora = lucro / horas;
-    const minimo = custo + c.metaHora * horas;
-    return { nome: sv.nome, preco: sv.preco, custo, lucro, ganhoHora, minimo,
-      abaixo: sv.preco < minimo };
-  });
+    const sobra = sv.preco - custo;
+    const minimo = r.sobraNecessaria == null ? null : custo + r.sobraNecessaria;
+    return {
+      nome: sv.nome, preco: sv.preco, duracao: sv.duracao || 120,
+      material: r.material, fixoPorAtend: r.fixoPorAtend, custo, sobra,
+      ganhoHora: sobra / horas, minimo,
+      abaixo: minimo == null ? null : sv.preco < minimo,
+    };
+  }).sort((a, b) => b.ganhoHora - a.ganhoHora);
 }
 function calcHtml() {
   const c = priceCalc();
-  const rows = calcRows();
-  const dia = rows.length ? rows.reduce((sum, r) => sum + r.lucro, 0) / rows.length * c.clientesDia : 0;
-  const field = (id, label, val, step) =>
+  const r = calcResumo(c);
+  const rows = calcRows(c);
+  const sobraDia = rows.length
+    ? rows.reduce((s, x) => s + x.sobra, 0) / rows.length * c.clientesDia : 0;
+  const field = (id, label, val, step, ph) =>
     '<div><label class="f">' + label + '</label><input class="f" type="number" min="0" step="' +
-    step + '" id="' + id + '" value="' + val + '"></div>';
+    step + '" id="' + id + '" value="' + (val || "") + '" placeholder="' + (ph || "") +
+    '" inputmode="decimal"></div>';
+  const fixoRows = c.fixosItens.map((f, i) =>
+    '<div class="mat-row" data-fixo-row="' + i + '">' +
+    '<input class="f fixo-nome" value="' + esc(f.nome) + '" placeholder="Ex.: Aluguel" aria-label="Nome do gasto fixo">' +
+    '<div class="grid2"><div><label class="f">Por mês (R$)</label>' +
+    '<input class="f fixo-val" type="number" min="0" step="0.01" inputmode="decimal" value="' +
+    (f.valor || "") + '" placeholder="0,00" aria-label="Valor mensal em reais"></div>' +
+    '<div class="mat-del-cell"><button class="price-del" data-fixo-del="' + i + '">Apagar</button></div></div></div>'
+  ).join("");
+  const fixoSugestoes = FIXO_SUGESTOES.filter((n) =>
+    !c.fixosItens.some((f) => f.nome.toLowerCase() === n.toLowerCase()))
+    .map((n) => '<button class="sug-chip" data-fixo-sug="' + esc(n) + '">+ ' + esc(n) + "</button>").join("");
   return '<h2 class="sec">Calculadora de preço</h2>' +
-    '<div class="card"><p class="small">Conte quanto você gasta que o programa mostra ' +
-    "quanto sobra de verdade em cada atendimento, quanto você ganha por hora e o preço " +
-    "mínimo sugerido. É sugestão, quem decide é você.</p>" +
+    '<div class="card"><p class="small">Veja quanto sobra de verdade em cada ' +
+    "atendimento e quanto você ganha por hora em cada serviço. É sugestão, " +
+    "quem decide o preço é você.</p>" +
+    '<div class="kv"><span>Meus materiais</span><b>' +
+    (c.materiais.length
+      ? c.materiais.length + (c.materiais.length === 1 ? " cadastrado" : " cadastrados") +
+        " · " + esc(fmtMoney(r.materialDetalhado)) + "/atendimento"
+      : "nenhum ainda") + "</b></div>" +
+    (r.incompletos
+      ? '<p class="small">⚠ ' + r.incompletos + (r.incompletos === 1
+          ? " material está sem valor ou rendimento e ficou fora da conta."
+          : " materiais estão sem valor ou rendimento e ficaram fora da conta.") + "</p>" : "") +
+    '<div class="row"><button class="btn btn-soft" id="mat-open">' +
+    (c.materiais.length ? "Abrir Meus materiais" : "Cadastrar meus materiais") + "</button></div>" +
+    (r.detalhado
+      ? '<p class="small">Material por atendimento somado item a item dos seus ' +
+        "materiais: <b>" + esc(fmtMoney(r.material)) + "</b>.</p>"
+      : '<label class="f">Produtos por atendimento, por alto (R$)</label>' +
+        '<input class="f" type="number" min="0" step="0.01" inputmode="decimal" id="calc-material" value="' +
+        (c.material || "") + '" placeholder="Ex.: 25">' +
+        '<p class="small">Sem materiais cadastrados, vale esse valor por alto. ' +
+        "Cadastrando em Meus materiais, a conta passa a somar item a item.</p>") +
     '<div class="grid2">' +
-    field("calc-material", "Produtos por atendimento (R$)", c.material, "0.01") +
-    field("calc-fixos", "Gastos fixos no mês (R$)", c.fixos, "0.01") +
     field("calc-clientes", "Clientes por dia", c.clientesDia, "1") +
     field("calc-dias", "Dias trabalhados no mês", c.diasMes, "1") +
-    field("calc-meta", "Meta de ganho por hora (R$)", c.metaHora, "0.01") +
     "</div>" +
+    (r.fixosDetalhado || c.fixosItens.length
+      ? '<label class="f">Gastos fixos do mês, item a item</label>' + fixoRows +
+        (fixoSugestoes ? '<div class="sug-row">' + fixoSugestoes + "</div>" : "") +
+        '<div class="row"><button class="btn btn-ghost" id="fixo-add">+ Outro gasto fixo</button></div>' +
+        '<div class="kv"><span>Total dos gastos fixos</span><b>' + esc(fmtMoney(r.fixos)) +
+        "/mês</b></div>"
+      : '<label class="f">Gastos fixos no mês (R$)</label>' +
+        '<input class="f" type="number" min="0" step="0.01" inputmode="decimal" id="calc-fixos" value="' +
+        (c.fixos || "") + '" placeholder="Ex.: 800">' +
+        '<p class="small">Aluguel, luz, internet e o resto, somados. Quer detalhar? ' +
+        "Toque numa sugestão:</p>" +
+        '<div class="sug-row">' + fixoSugestoes + "</div>") +
+    '<label class="f">Quanto você quer tirar por mês? (R$, opcional)</label>' +
+    '<input class="f" type="number" min="0" step="0.01" inputmode="decimal" id="calc-quer" value="' +
+    (c.querMes || "") + '" placeholder="Deixe vazio se não quiser meta">' +
+    (r.sobraNecessaria == null ? "" :
+      '<p class="small">Para tirar ' + esc(fmtMoney(c.querMes)) + " atendendo " +
+      r.atendMes + " clientes no mês, cada atendimento precisa sobrar " +
+      esc(fmtMoney(r.sobraNecessaria)) + " depois dos custos.</p>") +
     '<div class="row"><button class="btn btn-primary" id="calc-save">Calcular e salvar</button></div>' +
-    rows.map((r) =>
-      '<div class="kv"><span>' + esc(r.nome) + " · " + esc(fmtMoney(r.preco)) + "</span><b>" +
-      (r.abaixo ? "⚠ " : "") + esc(fmtMoney(r.ganhoHora)) + "/hora</b></div>" +
-      '<p class="small">custo ' + esc(fmtMoney(r.custo)) + " · sobra " + esc(fmtMoney(r.lucro)) +
-      " por atendimento · mínimo sugerido " + esc(fmtMoney(r.minimo)) +
-      (r.abaixo ? " — abaixo da sua meta, vale pensar em subir" : " — acima da meta, muito bem") +
+    (rows.length ? '<p class="small"><b>Seu ganho por hora em cada serviço</b> ' +
+      "(do que mais rende para o que menos rende):</p>" : "") +
+    rows.map((x, i) =>
+      '<div class="kv"><span>' + esc(x.nome) + " · " + esc(fmtMoney(x.preco)) +
+      (i === 0 && rows.length > 1 ? ' <span class="chip ok">mais rende/hora</span>' : "") +
+      "</span><b>" + esc(fmtMoney(x.ganhoHora)) + "/hora</b></div>" +
+      '<p class="small">material ' + esc(fmtMoney(x.material)) + " + gasto fixo " +
+      esc(fmtMoney(x.fixoPorAtend)) + " = custo " + esc(fmtMoney(x.custo)) +
+      " · sobra " + esc(fmtMoney(x.sobra)) + " por atendimento" +
+      (x.minimo == null ? "" :
+        " · para sua meta, mínimo " + esc(fmtMoney(x.minimo)) +
+        (x.abaixo ? " — abaixo da meta, vale pensar em subir" : " — dentro da meta, muito bem")) +
       "</p>").join("") +
-    '<div class="kv"><span>Sobra média por dia</span><b>' + esc(fmtMoney(dia)) + "</b></div>" +
-    '<p class="small">Conta simples: produtos + gastos fixos divididos pelos atendimentos do mês. ' +
-    "Não inclui imposto nem seu pró-labore além da meta por hora.</p></div>";
+    '<div class="kv"><span>Sobra média por dia</span><b>' + esc(fmtMoney(sobraDia)) + "</b></div>" +
+    '<div class="kv"><span>Sobra média por mês</span><b>' +
+    esc(fmtMoney(sobraDia * c.diasMes)) + "</b></div>" +
+    '<p class="small">Conta simples, com os valores que você informou. ' +
+    "Não inclui imposto.</p></div>";
+}
+/* Meus materiais em tela própria (modal espaçoso, como Preços):
+   sugestões tocáveis + escrever o próprio; nome em largura total,
+   valor e rendimento abaixo, nada espremido no iPhone. */
+function openMateriais() {
+  const c = priceCalc();
+  const r = calcResumo(c);
+  const jaTem = (nome) => c.materiais.some((m) =>
+    m.nome.toLowerCase() === nome.toLowerCase());
+  const sug = (tipo) => MATERIAL_SUGESTOES.filter((s) => s.tipo === tipo).map((s) =>
+    jaTem(s.nome)
+      ? '<span class="sug-chip done">✓ ' + esc(s.nome) + "</span>"
+      : '<button class="sug-chip" data-mat-sug="' + esc(s.nome) + '" data-mat-tipo="' +
+        s.tipo + '">+ ' + esc(s.nome) + "</button>").join("");
+  openModal(
+    "<h2>Meus materiais</h2>" +
+    '<p class="sub">O que você usa no atendimento, com quanto pagou. ' +
+    "A calculadora divide pelo rendimento e soma sozinha o custo de cada cliente. " +
+    "Sem controle de estoque: cadastra uma vez e só edita quando o preço mudar.</p>" +
+    (c.materiais.length
+      ? '<div class="kv"><span>Custo de material por atendimento</span><b>' +
+        esc(fmtMoney(r.materialDetalhado)) + "</b></div>" : "") +
+    c.materiais.map((m, i) => {
+      const custo = materialCustoAtend(m, r.atendMes);
+      return '<div class="price-card" data-mat-row="' + i + '">' +
+        '<label class="f">Material</label>' +
+        '<input class="f mat-nome" value="' + esc(m.nome) + '" placeholder="Nome do material" aria-label="Nome do material">' +
+        '<label class="f">Tipo</label><select class="f mat-tipo" aria-label="Tipo do material">' +
+        '<option value="uso"' + (m.tipo === "uso" ? " selected" : "") + ">Acaba usando (gel, lixa...)</option>" +
+        '<option value="equip"' + (m.tipo === "equip" ? " selected" : "") + ">Equipamento (motor, cabine...)</option></select>" +
+        '<div class="grid2"><div><label class="f">Quanto pagou (R$)</label>' +
+        '<input class="f mat-valor" type="number" min="0" step="0.01" inputmode="decimal" value="' +
+        (m.valor || "") + '" placeholder="0,00" aria-label="Quanto pagou em reais"></div>' +
+        (m.tipo === "equip"
+          ? '<div><label class="f">Dura quantos meses?</label>' +
+            '<input class="f mat-dura" type="number" min="0" step="1" inputmode="numeric" value="' +
+            (m.duraMeses || "") + '" placeholder="Ex.: 24" aria-label="Dura quantos meses"></div>'
+          : '<div><label class="f">Rende quantas clientes?</label>' +
+            '<input class="f mat-rende" type="number" min="0" step="1" inputmode="numeric" value="' +
+            (m.rende || "") + '" placeholder="Ex.: 30" aria-label="Rende quantas clientes"></div>') +
+        "</div>" +
+        '<p class="small">' + (custo > 0
+          ? "= " + esc(fmtMoney(custo)) + " por atendimento"
+          : "Preencha valor e " + (m.tipo === "equip" ? "quantos meses dura" : "quantas clientes rende") +
+            " para entrar na conta.") + "</p>" +
+        '<div class="price-del-row"><button class="price-del" data-mat-del="' + i +
+        '">Apagar este material</button></div></div>';
+    }).join("") +
+    '<label class="f">Adicionar das sugestões — consumíveis</label>' +
+    '<div class="sug-row">' + sug("uso") + "</div>" +
+    '<label class="f">Adicionar das sugestões — equipamentos</label>' +
+    '<div class="sug-row">' + sug("equip") + "</div>" +
+    '<label class="f">Ou escreva o seu material</label>' +
+    '<input class="f" id="mat-novo-nome" placeholder="Ex.: Gel de outra marca" aria-label="Nome do novo material">' +
+    '<div class="row"><button class="btn btn-soft" id="mat-add-uso">+ Acaba usando</button>' +
+    '<button class="btn btn-soft" id="mat-add-equip">+ Equipamento</button></div>' +
+    '<div class="row"><button class="btn btn-primary" id="mat-save">Salvar materiais</button></div>'
+  );
+  const readMateriais = () => Array.from(document.querySelectorAll("[data-mat-row]")).map((row, i) => ({
+    id: (c.materiais[i] && c.materiais[i].id) || ("m" + Date.now() + "-" + i),
+    nome: row.querySelector(".mat-nome").value.trim(),
+    tipo: row.querySelector(".mat-tipo").value === "equip" ? "equip" : "uso",
+    valor: numCalc(row.querySelector(".mat-valor").value),
+    rende: row.querySelector(".mat-rende") ? numCalc(row.querySelector(".mat-rende").value) : 0,
+    duraMeses: row.querySelector(".mat-dura") ? numCalc(row.querySelector(".mat-dura").value) : 0,
+  })).filter((m) => m.nome);
+  const persistir = async (materiais, msg) => {
+    const atual = priceCalc();
+    atual.materiais = materiais;
+    const res = await savePriceCalc(atual);
+    toast(res.local || res.banco ? msg : "Não consegui salvar neste aparelho.");
+    return res;
+  };
+  document.querySelectorAll("[data-mat-sug]").forEach((b) => {
+    b.onclick = async () => {
+      const materiais = readMateriais();
+      materiais.push({ id: "m" + Date.now(), nome: b.dataset.matSug,
+        tipo: b.dataset.matTipo, valor: 0, rende: 0, duraMeses: 0 });
+      await persistir(materiais, b.dataset.matSug + " adicionado. Preencha o valor.");
+      openMateriais();
+      const valores = document.querySelectorAll(".mat-valor");
+      const ultimo = valores[valores.length - 1];
+      if (ultimo) { ultimo.focus(); ultimo.scrollIntoView({ block: "center" }); }
+    };
+  });
+  const addCustom = (tipo) => async () => {
+    const nome = $("#mat-novo-nome").value.trim();
+    if (!nome) { toast("Escreva o nome do material primeiro."); $("#mat-novo-nome").focus(); return; }
+    const materiais = readMateriais();
+    materiais.push({ id: "m" + Date.now(), nome, tipo, valor: 0, rende: 0, duraMeses: 0 });
+    await persistir(materiais, nome + " adicionado. Preencha o valor.");
+    openMateriais();
+    const valores = document.querySelectorAll(".mat-valor");
+    const ultimo = valores[valores.length - 1];
+    if (ultimo) { ultimo.focus(); ultimo.scrollIntoView({ block: "center" }); }
+  };
+  $("#mat-add-uso").onclick = addCustom("uso");
+  $("#mat-add-equip").onclick = addCustom("equip");
+  document.querySelectorAll("[data-mat-del]").forEach((b) => {
+    b.onclick = async () => {
+      const materiais = readMateriais();
+      materiais.splice(Number(b.dataset.matDel), 1);
+      await persistir(materiais, "Material apagado.");
+      openMateriais();
+    };
+  });
+  document.querySelectorAll(".mat-tipo").forEach((sel) => {
+    sel.onchange = async () => {
+      await persistir(readMateriais(), "Tipo trocado. Confira o rendimento.");
+      openMateriais();
+    };
+  });
+  $("#mat-save").onclick = async () => {
+    const res = await persistir(readMateriais(), "Materiais salvos.");
+    if (res.local || res.banco) { closeModal(); render(); }
+  };
 }
 
 /* ---------------- telas ---------------- */
@@ -2853,19 +3161,63 @@ function bindMais() {
   });
   const priceOpen = $("#price-open");
   if (priceOpen) priceOpen.onclick = () => openPrices();
-  const calcSave = $("#calc-save");
-  if (calcSave) calcSave.onclick = () => {
-    const v = {
-      material: Math.max(0, Number($("#calc-material").value) || 0),
-      fixos: Math.max(0, Number($("#calc-fixos").value) || 0),
-      clientesDia: Math.max(1, Number($("#calc-clientes").value) || 1),
-      diasMes: Math.max(1, Number($("#calc-dias").value) || 1),
-      metaHora: Math.max(0, Number($("#calc-meta").value) || 0),
+  const matOpen = $("#mat-open");
+  if (matOpen) matOpen.onclick = () => openMateriais();
+  const readCalcForm = () => {
+    const atual = priceCalc();
+    const fixoRows = Array.from(document.querySelectorAll("[data-fixo-row]"));
+    return {
+      material: $("#calc-material") ? numCalc($("#calc-material").value) : atual.material,
+      fixos: $("#calc-fixos") ? numCalc($("#calc-fixos").value) : atual.fixos,
+      fixosItens: fixoRows.length ? fixoRows.map((row) => ({
+        nome: row.querySelector(".fixo-nome").value.trim(),
+        valor: numCalc(row.querySelector(".fixo-val").value),
+      })).filter((f) => f.nome) : atual.fixosItens,
+      clientesDia: Math.max(1, numCalc($("#calc-clientes").value) || 1),
+      diasMes: Math.max(1, numCalc($("#calc-dias").value) || 1),
+      querMes: numCalc($("#calc-quer").value),
+      materiais: atual.materiais,
     };
-    toast(savePriceCalc(v) ? "Calculado. Veja o ganho por hora de cada serviço." :
-      "Não consegui salvar neste aparelho.");
+  };
+  const calcSave = $("#calc-save");
+  if (calcSave) calcSave.onclick = async () => {
+    const res = await savePriceCalc(readCalcForm());
+    toast(res.local || res.banco
+      ? "Calculado. Veja o ganho por hora de cada serviço."
+      : "Não consegui salvar neste aparelho.");
     render();
   };
+  document.querySelectorAll("[data-fixo-sug]").forEach((b) => {
+    b.onclick = async () => {
+      const v = readCalcForm();
+      v.fixosItens = (v.fixosItens || []).concat([{ nome: b.dataset.fixoSug, valor: 0 }]);
+      await savePriceCalc(v);
+      render();
+      const vals = document.querySelectorAll(".fixo-val");
+      const ultimo = vals[vals.length - 1];
+      if (ultimo) { ultimo.focus(); ultimo.scrollIntoView({ block: "center" }); }
+    };
+  });
+  const fixoAdd = $("#fixo-add");
+  if (fixoAdd) fixoAdd.onclick = async () => {
+    const v = readCalcForm();
+    v.fixosItens = (v.fixosItens || []).concat([{ nome: "", valor: 0 }]);
+    /* nome vazio é filtrado na normalização; usa rótulo editável */
+    v.fixosItens[v.fixosItens.length - 1].nome = "Outro gasto";
+    await savePriceCalc(v);
+    render();
+    const nomes = document.querySelectorAll(".fixo-nome");
+    const ultimo = nomes[nomes.length - 1];
+    if (ultimo) { ultimo.focus(); ultimo.select(); ultimo.scrollIntoView({ block: "center" }); }
+  };
+  document.querySelectorAll("[data-fixo-del]").forEach((b) => {
+    b.onclick = async () => {
+      const v = readCalcForm();
+      v.fixosItens.splice(Number(b.dataset.fixoDel), 1);
+      await savePriceCalc(v);
+      render();
+    };
+  });
   const save = $("#cfg-save");
   if (save) save.onclick = () => act(async () => {
     await api("configuracoes?designer_id=eq." + q(state.user.id), {
