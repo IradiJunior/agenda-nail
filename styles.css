@@ -289,3 +289,4 @@ details.acc[open] .acc-chev{transform:rotate(90deg)}
 .acc-body{padding:0 14px 14px}
 .acc-body .card{box-shadow:none}
 .sec2{font-size:17px;font-weight:800;margin:16px 2px 10px}
+.price-head{display:grid;grid-template-columns:1fr 92px 76px 40px;gap:8px;padding:0 2px 6px;font-size:12px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.02em}

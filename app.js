@@ -2042,6 +2042,7 @@ function maisHtml() {
     '<div class="card"><p class="small">Sua tabela de preços. Ao agendar, o programa ' +
     "já preenche o valor e a duração pelo serviço escolhido. Você pode mudar quando quiser. " +
     "Por enquanto fica guardada neste aparelho.</p>" +
+    '<div class="price-head"><span>Serviço</span><span>Preço (R$)</span><span>Duração (min)</span><span></span></div>' +
     servicePrices().map((sv, i) =>
       '<div class="price-row" data-price-row="' + i + '">' +
       '<input class="f price-name" value="' + esc(sv.nome) + '" placeholder="Serviço" aria-label="Nome do serviço">' +
@@ -2049,7 +2050,6 @@ function maisHtml() {
       '<input class="f price-dur" type="number" min="10" max="600" step="5" value="' + Number(sv.duracao || 120) + '" aria-label="Duração em minutos">' +
       '<button class="btn btn-ghost price-del" data-price-del="' + i + '" aria-label="Apagar serviço">✕</button></div>'
     ).join("") +
-    '<p class="small">Colunas: serviço · preço (R$) · duração (min)</p>' +
     '<div class="row"><button class="btn btn-soft" id="price-add">+ Novo serviço</button>' +
     '<button class="btn btn-primary" id="price-save">Salvar preços</button></div></div>' +
     calcHtml() +
