@@ -138,7 +138,7 @@ function friendlyError(err) {
   if (/missing OAuth secret|Unsupported provider/i.test(m))
     return "O login com o Google ainda não está completo no servidor: falta salvar a chave secreta do Google no Supabase (Authentication → Sign In / Providers → Google → Client Secret → Save). Avise o dono do programa.";
   if (/convites_agendamento/i.test(m))
-    return "O link de uso único ainda não foi ativado no banco. O dono precisa rodar de novo o arquivo link-agendamento.sql no SQL Editor do Supabase. O link permanente continua normal.";
+    return "O link de uso único ainda não foi ativado no banco. O dono precisa rodar de novo o arquivo link-agendamento.sql no SQL Editor do Supabase.";
   if (/horarios_liberados|pedidos_agendamento|link_token|link_ativo|estudio_nome|servicos/i.test(m))
     return "O link de agendamento ainda não foi ativado no banco. O dono precisa rodar uma vez o arquivo link-agendamento.sql no SQL Editor do Supabase. O resto do programa continua normal.";
   if (/suporte_mensagens|PGRST205|42P01|relation .* does not exist|Could not find the table/i.test(m))
@@ -337,7 +337,7 @@ async function syncLinkProfile() {
   } catch (e) { /* espelho é opcional; não trava o programa */ }
 }
 /* Convites de uso único carregam separados: se o SQL novo ainda
-   não rodou, só essa parte avisa; o link permanente segue normal. */
+   não rodou, só essa parte avisa; o resto segue normal. */
 async function loadConvites() {
   try {
     state.link.convites = await api("convites_agendamento?designer_id=eq." +
@@ -356,9 +356,6 @@ function agendarUrl(token) {
   if (!token) return "";
   return location.origin + location.pathname.replace(/[^/]*$/, "") +
     "agendar.html?d=" + encodeURIComponent(token);
-}
-function publicLinkUrl() {
-  return agendarUrl(state.designer && state.designer.link_token);
 }
 function conviteUrl(convite) {
   return agendarUrl(convite && convite.token);
@@ -2615,7 +2612,7 @@ function convitesHtml() {
     (prontos ? "" :
       '<div class="alert">Para ativar o link de uso único, o dono do ' +
       "programa precisa rodar de novo o arquivo <b>link-agendamento.sql</b> " +
-      "no SQL Editor do Supabase. O link permanente acima continua normal.</div>") +
+      "no SQL Editor do Supabase.</div>") +
     '<div class="row"><button class="btn btn-primary" id="convite-gerar">' +
     "Gerar link de uso único</button></div>" +
     (novoUrl
@@ -2653,7 +2650,6 @@ function linkHtml() {
       "o arquivo <b>link-agendamento.sql</b> no SQL Editor do Supabase. " +
       "Depois é só atualizar esta tela.</div></div>";
   }
-  const url = publicLinkUrl();
   const ativo = !state.designer || state.designer.link_ativo !== false;
   const futuros = (state.link.liberados || [])
     .filter((l) => new Date(l.fim) > new Date());
@@ -2663,15 +2659,13 @@ function linkHtml() {
   const today = startOfDay(new Date());
   const dateVal = today.getFullYear() + "-" + pad(today.getMonth() + 1) + "-" + pad(today.getDate());
   return head + '<div class="card">' +
-    '<p class="small">Mande este link para a cliente (WhatsApp ou bio). Ela só ' +
+    '<p class="small">Gere um link de uso único para a cliente. Ela só ' +
     "enxerga livre o que você liberar aqui embaixo; o resto aparece como " +
     "<b>Ocupado</b>, sem nome de ninguém. O pedido dela cai aqui para você " +
     "aprovar — nada é marcado sozinho.</p>" +
-    (url ? '<p class="link-url">' + esc(url) + "</p>" : "") +
-    '<div class="row"><button class="btn btn-primary" id="link-copy">Copiar meu link</button></div>' +
     '<div class="row"><button class="btn btn-soft" id="link-toggle">' +
-    (ativo ? "Pausar o link" : "Ativar o link") + "</button></div>" +
-    (ativo ? "" : '<p class="small">Link pausado: quem abrir vê que ele não está ativo.</p>') +
+    (ativo ? "Pausar os links de uso único" : "Ativar os links de uso único") + "</button></div>" +
+    (ativo ? "" : '<p class="small">Links pausados: nenhum convite abre enquanto estiver assim.</p>') +
     convitesHtml() +
     "<h3 class=\"sec2\">Liberar horários</h3>" +
     '<label class="f" for="lib-data">Dia</label>' +
@@ -2762,20 +2756,13 @@ async function ensureClienteDoPedido(p) {
 }
 function bindLink() {
   if (!state.link.ready) return;
-  const copy = $("#link-copy");
-  if (copy) copy.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(publicLinkUrl());
-      toast("Link copiado. Cole no WhatsApp ou na bio. 🌸");
-    } catch (e) { toast("Não consegui copiar. Segure o link e copie manualmente."); }
-  };
   const toggle = $("#link-toggle");
   if (toggle) toggle.onclick = () => act(async () => {
     const ativo = !state.designer || state.designer.link_ativo !== false;
     const updated = await api("designers?id=eq." + q(state.user.id),
       { method: "PATCH", body: { link_ativo: !ativo } });
-    if (!updated.length) throw new Error("Não consegui mudar o link. Atualize e tente de novo.");
-  }, "Link atualizado.");
+    if (!updated.length) throw new Error("Não consegui mudar os links. Atualize e tente de novo.");
+  }, "Links de uso único atualizados.");
   const gerar = $("#convite-gerar");
   if (gerar) gerar.onclick = () => {
     if (state.link.convitesReady === false) {
