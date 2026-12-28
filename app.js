@@ -507,6 +507,62 @@ function priceForService(nome) {
   return servicePrices().find((x) => x.nome.trim().toLowerCase() === n) || null;
 }
 
+/* Calculadora de preço: custo dos produtos + gastos fixos -> ganho por hora. */
+function calcKey() { return "agenda-leve-calc:" + ((state.user && state.user.id) || "anon"); }
+function priceCalc() {
+  const base = { material: 25, fixos: 800, clientesDia: 5, diasMes: 22, metaHora: 50 };
+  try { return Object.assign(base, JSON.parse(localStorage.getItem(calcKey()) || "{}")); }
+  catch (e) { return base; }
+}
+function savePriceCalc(v) {
+  try { localStorage.setItem(calcKey(), JSON.stringify(v)); return true; }
+  catch (e) { return false; }
+}
+function calcRows() {
+  const c = priceCalc();
+  const atendMes = Math.max(1, c.clientesDia * c.diasMes);
+  const fixoPorAtend = c.fixos / atendMes;
+  return servicePrices().map((sv) => {
+    const custo = c.material + fixoPorAtend;
+    const horas = Math.max(0.25, (sv.duracao || 120) / 60);
+    const lucro = sv.preco - custo;
+    const ganhoHora = lucro / horas;
+    const minimo = custo + c.metaHora * horas;
+    return { nome: sv.nome, preco: sv.preco, custo, lucro, ganhoHora, minimo,
+      abaixo: sv.preco < minimo };
+  });
+}
+function calcHtml() {
+  const c = priceCalc();
+  const rows = calcRows();
+  const dia = rows.length ? rows.reduce((sum, r) => sum + r.lucro, 0) / rows.length * c.clientesDia : 0;
+  const field = (id, label, val, step) =>
+    '<div><label class="f">' + label + '</label><input class="f" type="number" min="0" step="' +
+    step + '" id="' + id + '" value="' + val + '"></div>';
+  return '<h2 class="sec">Calculadora de preço</h2>' +
+    '<div class="card"><p class="small">Conte quanto você gasta que o programa mostra ' +
+    "quanto sobra de verdade em cada atendimento, quanto você ganha por hora e o preço " +
+    "mínimo sugerido. É sugestão, quem decide é você.</p>" +
+    '<div class="grid2">' +
+    field("calc-material", "Produtos por atendimento (R$)", c.material, "0.01") +
+    field("calc-fixos", "Gastos fixos no mês (R$)", c.fixos, "0.01") +
+    field("calc-clientes", "Clientes por dia", c.clientesDia, "1") +
+    field("calc-dias", "Dias trabalhados no mês", c.diasMes, "1") +
+    field("calc-meta", "Meta de ganho por hora (R$)", c.metaHora, "0.01") +
+    "</div>" +
+    '<div class="row"><button class="btn btn-primary" id="calc-save">Calcular e salvar</button></div>' +
+    rows.map((r) =>
+      '<div class="kv"><span>' + esc(r.nome) + " · " + esc(fmtMoney(r.preco)) + "</span><b>" +
+      (r.abaixo ? "⚠ " : "") + esc(fmtMoney(r.ganhoHora)) + "/hora</b></div>" +
+      '<p class="small">custo ' + esc(fmtMoney(r.custo)) + " · sobra " + esc(fmtMoney(r.lucro)) +
+      " por atendimento · mínimo sugerido " + esc(fmtMoney(r.minimo)) +
+      (r.abaixo ? " — abaixo da sua meta, vale pensar em subir" : " — acima da meta, muito bem") +
+      "</p>").join("") +
+    '<div class="kv"><span>Sobra média por dia</span><b>' + esc(fmtMoney(dia)) + "</b></div>" +
+    '<p class="small">Conta simples: produtos + gastos fixos divididos pelos atendimentos do mês. ' +
+    "Não inclui imposto nem seu pró-labore além da meta por hora.</p></div>";
+}
+
 /* ---------------- telas ---------------- */
 function render() {
   const root = $("#app");
@@ -1979,6 +2035,7 @@ function maisHtml() {
     '<p class="small">Colunas: serviço · preço (R$) · duração (min)</p>' +
     '<div class="row"><button class="btn btn-soft" id="price-add">+ Novo serviço</button>' +
     '<button class="btn btn-primary" id="price-save">Salvar preços</button></div></div>' +
+    calcHtml() +
     '<h2 class="sec">Seus ajustes</h2>' +
     '<div class="card">' +
     '<div class="grid2"><div><label class="f">Começa às</label>' +
@@ -2123,6 +2180,19 @@ function bindMais() {
       render();
     };
   });
+  const calcSave = $("#calc-save");
+  if (calcSave) calcSave.onclick = () => {
+    const v = {
+      material: Math.max(0, Number($("#calc-material").value) || 0),
+      fixos: Math.max(0, Number($("#calc-fixos").value) || 0),
+      clientesDia: Math.max(1, Number($("#calc-clientes").value) || 1),
+      diasMes: Math.max(1, Number($("#calc-dias").value) || 1),
+      metaHora: Math.max(0, Number($("#calc-meta").value) || 0),
+    };
+    toast(savePriceCalc(v) ? "Calculado. Veja o ganho por hora de cada serviço." :
+      "Não consegui salvar neste aparelho.");
+    render();
+  };
   const save = $("#cfg-save");
   if (save) save.onclick = () => act(async () => {
     await api("configuracoes?designer_id=eq." + q(state.user.id), {
