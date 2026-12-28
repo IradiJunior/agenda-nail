@@ -389,9 +389,16 @@ function isWorkDay(day) {
 }
 /* Horários livres reais de um dia para uma duração (min), respeitando
    atendimentos ativos e o respiro entre eles. Passo de 30 min. */
+/* Respiro configurado; sem configuração, 10 min (mesmo padrão do
+   banco). Zero explícito é respeitado. Fonte única para todas as
+   validações de horário. */
+function respiroMin() {
+  const v = state.config && state.config.respiro_min;
+  return v == null ? 10 : v;
+}
 function freeTimes(day, durMin, ignoreApptId) {
   const { start, end } = workWindow(day);
-  const respiro = (state.config && state.config.respiro_min) || 10;
+  const respiro = respiroMin();
   const busy = activeAppts()
     .filter((a) => sameDay(a.inicio, day) && a.id !== ignoreApptId)
     .map((a) => [new Date(a.inicio).getTime(), new Date(a.fim).getTime()]);
@@ -1648,7 +1655,7 @@ function openWeekAppt(id) {
 function moveApptTo(appt, newStart) {
   const dur = new Date(appt.fim) - new Date(appt.inicio);
   const newEnd = new Date(newStart.getTime() + dur);
-  const respiro = ((state.config && state.config.respiro_min) || 10) * 60000;
+  const respiro = respiroMin() * 60000;
   const clash = activeAppts().some((a) =>
     a.id !== appt.id &&
     newStart.getTime() < new Date(a.fim).getTime() + respiro &&
@@ -2464,26 +2471,51 @@ function clienteByWhats(whats) {
   const alvo = normWhats(whats);
   return state.clientes.find((c) => normWhats(c.whatsapp) === alvo) || null;
 }
-/* Começos livres dentro dos períodos liberados (para oferecer
-   na troca), respeitando agendamentos, pedidos pendentes e respiro. */
-function liberatedFreeStarts(durMin, ignoreApptId) {
-  const respiro = ((state.config && state.config.respiro_min) || 0) * 60000;
+/* FONTE ÚNICA DE VERDADE da troca: um começo só é válido se couber
+   inteiro num período liberado, não for passado/próximo demais, não
+   bater (contando o respiro) com agendamento ativo — exceto o da
+   própria cliente que vai adiantar — nem com pedido pendente.
+   As opções oferecidas (mensagem e tela de registrar) E a conclusão
+   da troca usam exatamente esta função: opção oferecida é opção
+   aceitável, sem depender da trava do banco para descobrir. */
+function slotLiberadoValido(inicio, durMin, ignoreApptId) {
+  const t = new Date(inicio).getTime();
+  const fim = t + durMin * 60000;
+  if (t < Date.now() + 30 * 60000) return false;
+  const dentroDoLiberado = (state.link.liberados || []).some((l) =>
+    t >= new Date(l.inicio).getTime() && fim <= new Date(l.fim).getTime());
+  if (!dentroDoLiberado) return false;
+  const respiro = respiroMin() * 60000;
   const busy = activeAppts().filter((a) => a.id !== ignoreApptId)
     .map((a) => [new Date(a.inicio).getTime(), new Date(a.fim).getTime()]);
   (state.link.pedidos || [])
     .filter((p) => p.tipo === "agendamento" && p.status === "pendente")
     .forEach((p) => busy.push([new Date(p.inicio_desejado).getTime(),
       new Date(p.fim_desejado).getTime()]));
+  return !busy.some(([bi, bf]) => t < bf + respiro && bi < fim + respiro);
+}
+function trocaSlotValido(alvo, inicio) {
+  if (!alvo || !inicio) return false;
+  const t = new Date(inicio).getTime();
+  if (t === new Date(alvo.inicio).getTime()) return false;
+  // Nunca depois do dia original dela (só adianta).
+  if (t >= addDays(startOfDay(new Date(alvo.inicio)), 1).getTime()) return false;
+  const durMin = Math.round((new Date(alvo.fim) - new Date(alvo.inicio)) / 60000);
+  return slotLiberadoValido(inicio, durMin, alvo.id);
+}
+/* Começos candidatos dentro dos períodos liberados (passo de
+   30 min, sem duplicar quando períodos se sobrepõem). Quem decide
+   se o candidato vale é trocaSlotValido. */
+function liberatedFreeStarts(durMin, ignoreApptId) {
+  const seen = new Set();
   const out = [];
-  const now = Date.now();
   (state.link.liberados || []).forEach((l) => {
     let t = Math.ceil(new Date(l.inicio).getTime() / (30 * 60000)) * (30 * 60000);
     const fimLib = new Date(l.fim).getTime();
     for (; t + durMin * 60000 <= fimLib; t += 30 * 60000) {
-      if (t < now + 30 * 60000) continue;
-      const fim = t + durMin * 60000;
-      if (!busy.some(([bi, bf]) => t < bf + respiro && bi < fim + respiro))
-        out.push(new Date(t));
+      if (seen.has(t)) continue;
+      seen.add(t);
+      if (slotLiberadoValido(new Date(t), durMin, ignoreApptId)) out.push(new Date(t));
     }
   });
   return out.sort((a, b) => a - b);
@@ -2495,10 +2527,9 @@ function liberatedFreeStarts(durMin, ignoreApptId) {
 function trocaOpcoes(alvo) {
   if (!alvo) return [];
   const durAlvo = Math.round((new Date(alvo.fim) - new Date(alvo.inicio)) / 60000);
-  const limite = addDays(startOfDay(new Date(alvo.inicio)), 1).getTime();
   const original = new Date(alvo.inicio).getTime();
   return liberatedFreeStarts(durAlvo, alvo.id)
-    .filter((d) => d.getTime() < limite && d.getTime() !== original)
+    .filter((d) => trocaSlotValido(alvo, d))
     .sort((a, b) => Math.abs(a - original) - Math.abs(b - original));
 }
 function pedidoQuando(p) {
@@ -2704,62 +2735,79 @@ function bindLink() {
     };
   });
   document.querySelectorAll("[data-troca-aceite]").forEach((b) => {
-    b.onclick = () => {
-      const p = (state.link.pedidos || []).find((x) => x.id === b.dataset.trocaAceite);
-      const alvo = p && state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
-      if (!p || !alvo) { toast("Não achei o horário da troca."); return; }
-      const durAlvo = Math.round((new Date(alvo.fim) - new Date(alvo.inicio)) / 60000);
-      const opcoes = trocaOpcoes(alvo).slice(0, 12);
-      if (!opcoes.length) {
-        toast("Sem opção de adiantar: libere um período antes do dia dela. " +
-          "Ela não pode atrasar para depois do dia marcado.");
-        return;
+    b.onclick = () => abrirRegistrarTroca(b.dataset.trocaAceite);
+  });
+}
+/* Registrar a troca com dados FRESCOS: recarrega antes de mostrar as
+   opções e de novo ao clicar, revalidando com trocaSlotValido (a
+   mesma função que gerou as opções). Assim, horário ocupado depois
+   que a tela abriu não vira erro seco do banco: a tela reabre já
+   só com horários que a conclusão aceita. */
+async function abrirRegistrarTroca(pedidoId) {
+  try { await loadAll(); } catch (e) { /* segue com o que já tem */ }
+  const p = (state.link.pedidos || []).find((x) => x.id === pedidoId);
+  const alvo = p && state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
+  if (!p || !alvo) { toast("Não achei o horário da troca."); return; }
+  const opcoes = trocaOpcoes(alvo).slice(0, 12);
+  if (!opcoes.length) {
+    closeModal();
+    toast("Sem opção de adiantar: libere um período antes do dia dela. " +
+      "Ela não pode atrasar para depois do dia marcado.");
+    render();
+    return;
+  }
+  openModal("<h2>Registrar a troca</h2>" +
+    '<p class="sub">Para qual horário liberado a cliente atual vai? ' +
+    "O horário dela passa para " + esc(firstName(p.nome)) + ".</p>" +
+    '<div class="pills">' + opcoes.map((d) =>
+      '<button type="button" class="pill" data-troca-novo="' + d.getTime() + '">' +
+      esc(fmtDate(d)) + "<small>" + esc(fmtTime(d)) + "</small></button>").join("") +
+    "</div>");
+  document.querySelectorAll("[data-troca-novo]").forEach((btn) => {
+    btn.onclick = () => act(async () => {
+      const novoInicio = new Date(Number(btn.dataset.trocaNovo));
+      // Dados frescos + mesma validação das opções oferecidas.
+      await loadAll();
+      const pFresco = (state.link.pedidos || []).find((x) => x.id === pedidoId);
+      const alvoFresco = pFresco &&
+        state.agendamentos.find((a) => a.id === pFresco.agendamento_alvo_id);
+      if (!pFresco || !alvoFresco) throw new Error("Não achei o horário da troca.");
+      if (!trocaSlotValido(alvoFresco, novoInicio)) {
+        await abrirRegistrarTroca(pedidoId);
+        throw new Error("Esse horário acabou de ficar ocupado. " +
+          "Escolha um dos horários livres aqui em cima.");
       }
-      openModal("<h2>Registrar a troca</h2>" +
-        '<p class="sub">Para qual horário liberado a cliente atual vai? ' +
-        "O horário dela passa para " + esc(firstName(p.nome)) + ".</p>" +
-        '<div class="pills">' + opcoes.map((d) =>
-          '<button type="button" class="pill" data-troca-novo="' + d.getTime() + '">' +
-          esc(fmtDate(d)) + "<small>" + esc(fmtTime(d)) + "</small></button>").join("") +
-        "</div>");
-      document.querySelectorAll("[data-troca-novo]").forEach((btn) => {
-        btn.onclick = () => act(async () => {
-          const novoInicio = new Date(Number(btn.dataset.trocaNovo));
-          // Trava dura: nunca depois do dia original dela.
-          if (novoInicio >= addDays(startOfDay(new Date(alvo.inicio)), 1))
-            throw new Error("A cliente agendada não pode atrasar para depois do dia dela. " +
-              "Escolha um horário liberado antes ou no mesmo dia.");
-          const novoFim = new Date(novoInicio.getTime() + durAlvo * 60000);
-          // Move a cliente atual primeiro; se a nova marcação falhar, volta.
-          await api("agendamentos?id=eq." + q(alvo.id), {
-            method: "PATCH",
-            body: { inicio: novoInicio.toISOString(), fim: novoFim.toISOString() },
-          });
-          try {
-            const cliente = await ensureClienteDoPedido(p);
-            const created = await api("agendamentos", {
-              method: "POST",
-              body: { designer_id: state.user.id, cliente_id: cliente.id,
-                tipo: "atendimento", servico: p.servico,
-                inicio: p.inicio_desejado, fim: p.fim_desejado,
-                valor: p.preco, status: "agendado" },
-            });
-            await api("pedidos_agendamento?id=eq." + q(p.id), {
-              method: "PATCH",
-              body: { status: "concluido", cliente_id: cliente.id,
-                agendamento_criado_id: created[0].id },
-            });
-          } catch (e) {
-            await api("agendamentos?id=eq." + q(alvo.id), {
-              method: "PATCH",
-              body: { inicio: alvo.inicio, fim: alvo.fim },
-            }).catch(() => {});
-            throw e;
-          }
-          closeModal();
-        }, "Troca feita! Avise as duas clientes no WhatsApp. 🌸");
+      const p = pFresco, alvo = alvoFresco;
+      const durAlvo = Math.round((new Date(alvo.fim) - new Date(alvo.inicio)) / 60000);
+      const novoFim = new Date(novoInicio.getTime() + durAlvo * 60000);
+      // Move a cliente atual primeiro; se a nova marcação falhar, volta.
+      await api("agendamentos?id=eq." + q(alvo.id), {
+        method: "PATCH",
+        body: { inicio: novoInicio.toISOString(), fim: novoFim.toISOString() },
       });
-    };
+      try {
+        const cliente = await ensureClienteDoPedido(p);
+        const created = await api("agendamentos", {
+          method: "POST",
+          body: { designer_id: state.user.id, cliente_id: cliente.id,
+            tipo: "atendimento", servico: p.servico,
+            inicio: p.inicio_desejado, fim: p.fim_desejado,
+            valor: p.preco, status: "agendado" },
+        });
+        await api("pedidos_agendamento?id=eq." + q(p.id), {
+          method: "PATCH",
+          body: { status: "concluido", cliente_id: cliente.id,
+            agendamento_criado_id: created[0].id },
+        });
+      } catch (e) {
+        await api("agendamentos?id=eq." + q(alvo.id), {
+          method: "PATCH",
+          body: { inicio: alvo.inicio, fim: alvo.fim },
+        }).catch(() => {});
+        throw e;
+      }
+      closeModal();
+    }, "Troca feita! Avise as duas clientes no WhatsApp. 🌸");
   });
 }
 
