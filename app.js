@@ -379,29 +379,30 @@ function msgRemarcar(cliente, opcoes) {
   return "Oi, " + firstName(cliente.nome) + "! 💅 Sem problema remarcar. " +
     "Consigo te atender: " + lista + ". Qual fica melhor pra você? 🌸";
 }
-function fmtHoraCurta(d) {
+function fmtHoraTroca(d) {
   const x = new Date(d);
-  return x.getMinutes() ? x.getHours() + ":" + pad(x.getMinutes()) : x.getHours() + "h";
+  return x.getMinutes() ? x.getHours() + "h" + pad(x.getMinutes()) : x.getHours() + "h";
 }
-function fmtQuandoCurto(d) {
-  const x = new Date(d), hoje = new Date();
-  if (sameDay(x, hoje)) return "hoje às " + fmtHoraCurta(x);
-  if (sameDay(x, addDays(hoje, 1))) return "amanhã às " + fmtHoraCurta(x);
-  const dia = ["dom.", "seg.", "ter.", "qua.", "qui.", "sex.", "sáb."][x.getDay()];
-  return dia + ", " + pad(x.getDate()) + "/" + pad(x.getMonth() + 1) +
-    " às " + fmtHoraCurta(x);
+function fmtQuandoTroca(d, comArtigo) {
+  // Dia da semana + dia do mês, sempre explícito para não confundir
+  // (nada de "hoje"/"amanhã"): "na terça, dia 29, às 8h" /
+  // "segunda, dia 28, às 17h30".
+  const x = new Date(d);
+  const dia = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"][x.getDay()];
+  const artigo = comArtigo ? (x.getDay() === 0 || x.getDay() === 6 ? "no " : "na ") : "";
+  return artigo + dia + ", dia " + x.getDate() + ", às " + fmtHoraTroca(x);
 }
 function msgTroca(cliente, alvo, opcoes) {
-  // Curta, carinhosa e com quebras de linha (pedido do Junior):
-  // no máximo 2 opções, as mais próximas do horário original,
-  // uma embaixo da outra, em ordem cronológica.
-  const duas = (opcoes || []).slice(0, 2).sort((a, b) => a - b);
-  return "Oi, " + firstName(cliente.nome) + "! 🌸\n" +
-    "Posso te adiantar? Uma cliente precisou muito do seu horário de " +
-    fmtQuandoCurto(alvo.inicio) + ".\n" +
-    "Tenho estes horários para você:\n" +
-    duas.map((d) => "• " + fmtQuandoCurto(d)).join("\n") + "\n" +
-    "Se não der, sem problema nenhum: seu horário continua seu 💅";
+  // Texto carinhoso do Junior + opções uma embaixo da outra:
+  // no máximo 3 opções, as mais próximas do horário original,
+  // exibidas em ordem cronológica.
+  const tres = (opcoes || []).slice(0, 3).sort((a, b) => a - b);
+  return "Oi, " + firstName(cliente.nome) + "! 💖\n" +
+    "Surgiu uma cliente que precisa muito do seu horário " +
+    fmtQuandoTroca(alvo.inicio, true) + ".\n" +
+    "Você conseguiria adiantar para algum destes horários?\n" +
+    tres.map((d) => "• " + fmtQuandoTroca(d)).join("\n") + "\n\n" +
+    "Se nenhum funcionar pra você, tudo bem — mantemos seu horário normalmente. 🌷";
 }
 
 /* ---------------- modal / toast de ação ---------------- */
