@@ -96,9 +96,14 @@ h2.sec{font-size:17px;font-weight:800;margin:24px 2px 10px}
 .modal .sub{color:var(--muted);font-size:14px;margin-bottom:14px}
 .modal .close{float:right;width:38px;height:38px;border-radius:50%;background:#fff;border:1px solid var(--line);font-size:16px}
 label.f{display:block;font-size:13px;font-weight:700;color:#8a6a5e;margin:14px 0 6px}
-input.f,select.f,textarea.f{width:100%;padding:13px 14px;border:1px solid var(--line);border-radius:14px;background:#fff}
+input.f,select.f,textarea.f{width:100%;min-width:0;max-width:100%;padding:13px 14px;border:1px solid var(--line);border-radius:14px;background:#fff}
+/* iOS: campo de data/hora tem largura mínima própria e estoura a
+   coluna ao lado se a grade não puder encolher (minmax(0,...)). */
+input[type="date"].f,input[type="time"].f{-webkit-appearance:none;appearance:none;min-height:50px;text-align:left}
 textarea.f{min-height:120px;resize:vertical}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.grid2>*{min-width:0}
+.grid2 label.f{min-height:2.7em;display:flex;align-items:flex-end}
 .pills{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
 .pill{padding:12px 14px;border-radius:999px;background:#fff;border:1.5px solid var(--line);font-weight:700;font-size:14px}
 .pill small{display:block;font-size:11px;font-weight:600;color:var(--muted)}
@@ -278,9 +283,21 @@ header.top .who:hover{background:#fff}
 .fab{position:fixed;right:max(16px,calc(50% - 264px));bottom:calc(86px + env(safe-area-inset-bottom));width:58px;height:58px;border-radius:50%;background:linear-gradient(160deg,#eda08e,#dd7f68);color:#fff;font-size:30px;font-weight:700;line-height:1;box-shadow:0 10px 24px rgba(201,106,87,.45);z-index:41}
 .fab:active{transform:scale(.96)}
 .profile-edit{flex:none;align-self:flex-start;padding:8px 16px;font-size:13px}
-.price-row{display:grid;grid-template-columns:1fr 92px 76px 40px;gap:8px;align-items:center;margin-bottom:8px}
-.price-row .f{margin:0}
-.price-del{padding:10px 0}
+/* Preços em tela própria: um serviço por cartão, nome em largura
+   total, preço e duração abaixo — nada cortado no iPhone. */
+.price-card{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:6px 16px 16px;margin-bottom:12px}
+.price-card .price-name{font-weight:700;font-size:16px}
+.price-del-row{text-align:right;margin-top:10px}
+.price-del{padding:6px;color:var(--muted);font-size:13px;text-decoration:underline}
+/* Busca de cliente no Agendar */
+.ap-results{margin-top:8px;border:1px solid var(--line);border-radius:14px;background:#fff;overflow:hidden}
+.ap-results:empty{display:none}
+.ap-result{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:12px 14px;background:#fff;border-bottom:1px solid var(--line);font-size:15px}
+.ap-result:last-child{border-bottom:0}
+.ap-result:active{background:var(--salmon-soft)}
+.ap-result small{color:var(--muted)}
+.ap-chosen{margin-top:8px;font-size:13px;color:var(--ok);font-weight:700}
+.ap-chosen:empty{display:none}
 .profile-edit{width:auto;flex:none;margin-left:auto}
 .profile-info{flex:1}
 details.acc{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);margin:12px 0;overflow:hidden}
@@ -293,7 +310,6 @@ details.acc[open] .acc-chev{transform:rotate(90deg)}
 .acc-body{padding:0 14px 14px}
 .acc-body .card{box-shadow:none}
 .sec2{font-size:17px;font-weight:800;margin:16px 2px 10px}
-.price-head{display:grid;grid-template-columns:1fr 92px 76px 40px;gap:8px;padding:0 2px 6px;font-size:12px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.02em}
 
 /* ---------- link público de agendamento ---------- */
 .pub-head{text-align:center;padding:34px 6px 4px}

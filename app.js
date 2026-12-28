@@ -475,6 +475,36 @@ function freeTimes(day, durMin, ignoreApptId) {
   }
   return out;
 }
+
+/* Fora do expediente NÃO bloqueia o agendamento manual: só avisa e
+   pede confirmação. Conflito com outra cliente é outra coisa e
+   continua bloqueando (slotFits). Link público não usa isto: lá só
+   valem os períodos liberados. */
+function foraDoExpediente(inicio, fim) {
+  const { start, end } = workWindow(inicio);
+  if (!isWorkDay(inicio)) return "folga";
+  if (inicio < start) return "antes";
+  if (inicio >= end) return "depois";
+  if (fim > end) return "termina-depois";
+  return null;
+}
+function avisoForaExpediente(inicio, fim) {
+  const tipo = foraDoExpediente(inicio, fim);
+  if (!tipo) return "";
+  const { start, end } = workWindow(inicio);
+  const faixa = fmtTime(start) + " às " + fmtTime(end);
+  if (tipo === "folga")
+    return "Este dia está fora dos seus dias de atendimento (" + faixa +
+      "). Quer continuar mesmo assim?";
+  if (tipo === "antes")
+    return "Este horário está antes do seu expediente (" + faixa +
+      "). Quer continuar mesmo assim?";
+  if (tipo === "depois")
+    return "Este horário está depois do seu expediente (" + faixa +
+      "). Quer continuar mesmo assim?";
+  return "Este atendimento termina depois do seu expediente (" + faixa +
+    "). Quer continuar mesmo assim?";
+}
 function slotFits(inicio, fim, ignoreApptId) {
   return !activeAppts().some((a) =>
     a.id !== ignoreApptId &&
@@ -592,9 +622,13 @@ function openMessage(title, cliente, text, onRegistered, extraButtonsHtml) {
     '<textarea class="f" id="msg-text">' + esc(text) + "</textarea>" +
     (hasPhone
       ? '<div class="row"><button class="btn btn-primary" id="msg-wa">Abrir WhatsApp com esta mensagem</button></div>'
-      : '<p class="small mt">Esta cliente ainda não tem WhatsApp cadastrado na ficha. ' +
-        "Copie a mensagem ou cadastre o número para abrir direto.</p>") +
-    '<div class="row"><button class="btn btn-soft" id="msg-copy">Copiar mensagem</button></div>' +
+      : '<p class="small mt">Esta cliente ainda não tem WhatsApp cadastrado. ' +
+        "Copie a mensagem para colar na conversa dela, ou cadastre o número aqui:</p>" +
+        '<div class="grid2"><div><label class="f">WhatsApp da cliente</label>' +
+        '<input class="f" id="msg-phone" type="tel" inputmode="tel" placeholder="(27) 99999-9999"></div>' +
+        '<div><label class="f">&nbsp;</label>' +
+        '<button class="btn btn-soft" id="msg-phone-save">Salvar número</button></div></div>') +
+    '<div class="row"><button class="btn btn-soft" id="msg-copy">Copiar mensagem para o WhatsApp</button></div>' +
     '<div class="row"><button class="btn btn-soft" id="msg-send">Já enviei — registrar</button></div>' +
     (extraButtonsHtml || "") +
     '<p class="small mt">O programa não envia sozinho: ele abre a conversa com o texto pronto ' +
@@ -606,9 +640,26 @@ function openMessage(title, cliente, text, onRegistered, extraButtonsHtml) {
     const opened = link && window.open(link, "_blank", "noopener");
     if (!opened) toast("O navegador bloqueou a abertura. Toque de novo ou copie a mensagem.");
   };
+  const phoneSave = $("#msg-phone-save");
+  if (phoneSave) phoneSave.onclick = () => act(async () => {
+    const digits = $("#msg-phone").value.replace(/\D/g, "");
+    const local = digits.startsWith("55") && digits.length >= 12 ? digits.slice(2) : digits;
+    if (local.length < 10 || local.length > 11)
+      throw new Error("Confira o número: precisa do DDD + número, ex. (27) 99999-9999.");
+    const updated = await api("clientes?id=eq." + q(cliente.id), {
+      method: "PATCH", body: { whatsapp: local },
+    });
+    cliente.whatsapp = local;
+    const inState = clienteById(cliente.id);
+    if (inState) inState.whatsapp = local;
+    if (!updated.length) throw new Error("Não consegui salvar o número. Atualize a tela e tente de novo.");
+    openMessage(title, cliente, $("#msg-text").value, onRegistered, extraButtonsHtml);
+  }, "WhatsApp salvo. Agora dá para abrir a conversa direto.");
   $("#msg-copy").onclick = async () => {
-    try { await navigator.clipboard.writeText($("#msg-text").value); toast("Mensagem copiada."); }
-    catch (e) { toast("Não consegui copiar. Selecione o texto e copie manualmente."); }
+    try {
+      await navigator.clipboard.writeText($("#msg-text").value);
+      toast("Mensagem copiada. Cole na conversa dela no WhatsApp.");
+    } catch (e) { toast("Não consegui copiar. Selecione o texto e copie manualmente."); }
   };
   $("#msg-send").onclick = () => act(async () => {
     if (onRegistered) await onRegistered($("#msg-text").value);
@@ -1016,10 +1067,10 @@ function alertsHtml() {
       }
     }
   });
-  // Sumidas 45/60
+  // Sumidas 45/60 (quem já foi chamada nos últimos 30 dias sai da lista)
   state.clientes.forEach((c) => {
+    if (!clienteSumida(c, today)) return;
     const lv = lastVisit(c);
-    if (!lv || futureApptOf(c.id)) return;
     const dias = daysBetween(lv, today);
     if (dias >= 45) {
       html += '<div class="card"><h3>' + esc(c.nome) + " sumiu há " + dias + " dias</h3>" +
@@ -1029,6 +1080,56 @@ function alertsHtml() {
     }
   });
   return html;
+}
+
+/* Cliente sumida chamada: registra a data para o cartão sair da
+   tela Hoje por 30 dias. Guarda no banco, no jsonb mensagens das
+   configurações (sem precisar de SQL novo), e também neste
+   aparelho como reserva se a rede falhar. */
+const SUMIDA_SNOOZE_DIAS = 30;
+function sumidaKey() { return "agenda-leve-sumidas:" + ((state.user && state.user.id) || "anon"); }
+function sumidasChamadas() {
+  const doBanco = (state.config && state.config.mensagens &&
+    state.config.mensagens.sumidas_chamadas) || {};
+  let doAparelho = {};
+  try { doAparelho = JSON.parse(localStorage.getItem(sumidaKey()) || "{}"); } catch (e) { /* ignora */ }
+  return Object.assign({}, doBanco, doAparelho);
+}
+function sumidaChamadaRecente(cliente, agora) {
+  const quando = sumidasChamadas()[cliente.id];
+  if (!quando) return false;
+  /* "agora" pode vir como o começo do dia (tela Hoje): registro feito
+     hoje mais tarde daria dias negativos e o cartão não sumiria. */
+  const dias = ((agora || new Date()).getTime() - new Date(quando).getTime()) / 86400000;
+  return dias > -1 && dias < SUMIDA_SNOOZE_DIAS;
+}
+async function registrarSumidaChamada(cliente) {
+  const agora = new Date().toISOString();
+  const mapa = sumidasChamadas();
+  mapa[cliente.id] = agora;
+  try { localStorage.setItem(sumidaKey(), JSON.stringify(mapa)); } catch (e) { /* segue */ }
+  try {
+    const mensagens = Object.assign({}, (state.config && state.config.mensagens) || {},
+      { sumidas_chamadas: mapa });
+    const updated = await api("configuracoes?designer_id=eq." + q(state.user.id), {
+      method: "PATCH", body: { mensagens },
+    });
+    if (updated[0]) state.config = updated[0];
+    else if (state.config) state.config.mensagens = mensagens;
+  } catch (e) {
+    /* Sem rede/banco: fica guardado neste aparelho e o cartão some
+       do mesmo jeito; na próxima chamada a data atualiza. */
+    console.error("[agenda] sumida guardada só no aparelho:", e);
+    if (state.config) {
+      state.config.mensagens = Object.assign({}, state.config.mensagens || {},
+        { sumidas_chamadas: mapa });
+    }
+  }
+}
+function clienteSumida(cliente, today) {
+  const lv = lastVisit(cliente);
+  return Boolean(lv) && daysBetween(lv, today) >= 45 &&
+    !futureApptOf(cliente.id) && !sumidaChamadaRecente(cliente, today);
 }
 function reminderCard(a, c, title, field, text) {
   return '<div class="card"><h3>' + esc(title) + ": " + esc(c.nome) + "</h3>" +
@@ -1160,7 +1261,8 @@ function bindAlerts() {
   document.querySelectorAll("[data-msg-sumida]").forEach((b) => {
     b.onclick = () => {
       const c = clienteById(b.dataset.msgSumida);
-      if (c) openMessage("Chamar de volta", c, msgSumida(c, Number(b.dataset.dias)));
+      if (c) openMessage("Chamar de volta", c, msgSumida(c, Number(b.dataset.dias)),
+        async () => { await registrarSumidaChamada(c); });
     };
   });
   document.querySelectorAll("[data-encaixe-enviar]").forEach((b) => {
@@ -1279,50 +1381,84 @@ async function finishAppt(id, direct) {
   const a = state.agendamentos.find((x) => x.id === id);
   if (!a) return;
   const c = clienteById(a.cliente_id);
+  const now = new Date();
+  let open = openAtendimento(a.id);
+  let jaFinalizado = null;
+  if (!open) {
+    jaFinalizado = state.atendimentos.find((t) =>
+      t.agendamento_id === a.id && t.finalizado_em) || null;
+  }
   try {
-    const now = new Date();
-    let open = openAtendimento(a.id);
-    if (!open) {
-      const atraso = Math.round((new Date(a.inicio) - new Date(a.inicio)) / 60000);
+    if (!open && !jaFinalizado) {
+      /* Finalizar direto, sem ter iniciado: começa no horário marcado,
+         mas nunca no futuro (o banco exige fim >= início). */
+      const inicio = new Date(Math.min(new Date(a.inicio).getTime(), now.getTime()));
       const created = await api("atendimentos", {
         method: "POST",
         body: {
           designer_id: state.user.id, cliente_id: a.cliente_id, agendamento_id: a.id,
-          iniciado_em: a.inicio, atraso_min: atraso,
+          iniciado_em: inicio.toISOString(), atraso_min: 0,
           tecnica: a.tecnica || a.servico || null, valor: a.valor || 0,
         },
       });
       open = created[0];
     }
-    const dur = Math.max(1, Math.round((now - new Date(open.iniciado_em)) / 60000));
+    const registro = open || jaFinalizado;
+    const dur = jaFinalizado
+      ? Math.max(1, Number(jaFinalizado.duracao_real_min) || 1)
+      : Math.max(1, Math.round((now - new Date(open.iniciado_em)) / 60000));
+    const durBanco = Math.min(720, dur);
     /* Compara com o histórico ANTES de recarregar (o atendimento atual
        ainda não está finalizado no estado). Só comemora, nunca cobra. */
-    const servicoAtual = a.servico || a.tecnica || open.tecnica || "";
-    const celebracao = celebracaoTempo(c && c.nome, servicoAtual, Math.min(720, dur),
-      historicoTempo(a.cliente_id, servicoAtual, null, null, open.id));
-    await api("atendimentos?id=eq." + q(open.id), {
-      method: "PATCH",
-      body: { finalizado_em: now.toISOString(), duracao_real_min: Math.min(720, dur) },
-    });
+    let celebracao = null;
+    try {
+      const servicoAtual = a.servico || a.tecnica || registro.tecnica || "";
+      celebracao = celebracaoTempo(c && c.nome, servicoAtual, durBanco,
+        historicoTempo(a.cliente_id, servicoAtual, null, null, registro.id));
+    } catch (e) { console.error("[agenda] celebração:", e); }
+    if (open) {
+      await api("atendimentos?id=eq." + q(open.id), {
+        method: "PATCH",
+        body: { finalizado_em: now.toISOString(), duracao_real_min: durBanco },
+      });
+    }
     await api("agendamentos?id=eq." + q(a.id), { method: "PATCH", body: { status: "finalizado" } });
     if (c) {
-      const mine = state.atendimentos.filter((t) => t.cliente_id === c.id && t.duracao_real_min);
-      const durs = mine.map((t) => t.duracao_real_min).concat(dur);
-      const atrasos = mine.map((t) => t.atraso_min || 0).concat(open.atraso_min || 0);
-      await api("clientes?id=eq." + q(c.id), {
-        method: "PATCH",
-        body: {
-          ultima_visita_em: now.toISOString(),
-          duracao_media_min: Math.round(durs.reduce((s, v) => s + v, 0) / durs.length),
-          atraso_medio_min: Math.round(atrasos.reduce((s, v) => s + v, 0) / atrasos.length),
-        },
-      });
+      /* Aprendizado (média de duração/atraso) é secundário: se falhar,
+         NÃO pode derrubar a finalização nem travar o retorno. As
+         médias vão limitadas às faixas que o banco aceita — média
+         abaixo de 5 min (teste rápido) era recusada e dava erro. */
+      try {
+        const mine = state.atendimentos.filter((t) =>
+          t.cliente_id === c.id && t.duracao_real_min && t.id !== registro.id);
+        const durs = mine.map((t) => Number(t.duracao_real_min)).concat(durBanco);
+        const atrasos = mine.map((t) => t.atraso_min || 0).concat(registro.atraso_min || 0);
+        const mediaDur = Math.round(durs.reduce((sv, v) => sv + v, 0) / durs.length);
+        const mediaAtraso = Math.round(atrasos.reduce((sv, v) => sv + v, 0) / atrasos.length);
+        await api("clientes?id=eq." + q(c.id), {
+          method: "PATCH",
+          body: {
+            ultima_visita_em: now.toISOString(),
+            duracao_media_min: Math.max(5, Math.min(600, mediaDur)),
+            atraso_medio_min: Math.max(-60, Math.min(240, mediaAtraso)),
+          },
+        });
+      } catch (e) { console.error("[agenda] médias da cliente:", e); }
     }
     await loadAll();
     if (celebracao) toast(celebracao, "celebra", 8000);
     else toast("Finalizado em " + dur + " min. Agora o retorno:");
-    openReturnFlow(a, c, open.id);
-  } catch (e) { toast(friendlyError(e)); }
+    openReturnFlow(a, c, registro.id);
+  } catch (e) {
+    console.error("[agenda] finalizar:", e);
+    /* O atendimento continua aberto no banco, então o cronômetro
+       segue contando do início e nada se perde: é só tentar de novo.
+       Se já tinha finalizado, tocar de novo não duplica o registro. */
+    toast("Não consegui finalizar agora. O tempo continua contando e não se perde: " +
+      "confira a internet e toque em Finalizar de novo. (" + friendlyError(e) + ")");
+    try { await loadAll(); } catch (e2) { /* mantém a tela como está */ }
+    render();
+  }
 }
 /* Retorno: 14/21/28/35, horários livres reais, aprovar na frente da cliente. */
 function openReturnFlow(appt, cliente, atendimentoId) {
@@ -1736,16 +1872,31 @@ function moveApptTo(appt, newStart) {
     render();
     return;
   }
-  state.day = startOfDay(newStart);
-  act(async () => {
-    await api("agendamentos?id=eq." + q(appt.id), {
-      method: "PATCH",
-      body: {
-        inicio: newStart.toISOString(), fim: newEnd.toISOString(),
-        lembrete_7d_enviado_em: null, lembrete_1d_enviado_em: null,
-      },
-    });
-  }, "Horário movido para " + fmtDate(newStart) + " às " + fmtTime(newStart) + ".");
+  const mover = () => {
+    state.day = startOfDay(newStart);
+    act(async () => {
+      await api("agendamentos?id=eq." + q(appt.id), {
+        method: "PATCH",
+        body: {
+          inicio: newStart.toISOString(), fim: newEnd.toISOString(),
+          lembrete_7d_enviado_em: null, lembrete_1d_enviado_em: null,
+        },
+      });
+    }, "Horário movido para " + fmtDate(newStart) + " às " + fmtTime(newStart) + ".");
+  };
+  const aviso = avisoForaExpediente(newStart, newEnd);
+  if (aviso) {
+    openModal(
+      "<h2>Fora do expediente</h2>" +
+      '<p class="sub">' + esc(aviso) + "</p>" +
+      '<div class="row"><button class="btn btn-primary" id="move-fora-ok">Continuar mesmo assim</button></div>' +
+      '<div class="row"><button class="btn btn-ghost" id="move-fora-no">Não mover</button></div>'
+    );
+    $("#move-fora-ok").onclick = () => { closeModal(); mover(); };
+    $("#move-fora-no").onclick = () => { closeModal(); render(); };
+    return;
+  }
+  mover();
 }
 function bindWeekGrid() {
   document.querySelectorAll("[data-week-day]").forEach((b) => {
@@ -1858,22 +2009,50 @@ function bindAgenda() {
   if (state.agendaMode === "semana") bindWeekGrid();
   if (state.agendaMode === "mes") bindMonthGrid();
 }
+
+/* Busca de cliente no Agendar: digita e filtra, sem rolar a lista
+   inteira. Sem acento e sem caixa: "aline" acha "Aline", "joao"
+   acha "João". Quem começa com o texto vem primeiro. */
+function normBusca(v) {
+  return String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+function filtrarClientes(clientes, termo, limite) {
+  const t = normBusca(termo);
+  const ordenadas = (clientes || []).slice()
+    .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+  if (!t) return ordenadas.slice(0, limite || 8);
+  return ordenadas
+    .filter((c) => normBusca(c.nome).includes(t))
+    .sort((a, b) => {
+      const ai = normBusca(a.nome).startsWith(t) ? 0 : 1;
+      const bi = normBusca(b.nome).startsWith(t) ? 0 : 1;
+      return ai - bi || a.nome.localeCompare(b.nome, "pt-BR");
+    })
+    .slice(0, limite || 8);
+}
 function openApptForm(clienteId, preset) {
   if (!state.clientes.length) { toast("Cadastre uma cliente primeiro."); openClientForm(null); return; }
   const day = preset ? startOfDay(preset) : state.day;
   openModal(
     "<h2>Agendar horário</h2>" +
     '<p class="sub">Escolha a cliente e um horário livre de verdade.</p>' +
-    '<label class="f">Cliente</label><select class="f" id="ap-cliente">' +
-    state.clientes.map((c) =>
-      '<option value="' + c.id + '"' + (c.id === clienteId ? " selected" : "") + ">" +
-      esc(c.nome) + "</option>").join("") + "</select>" +
+    '<label class="f">Cliente</label>' +
+    '<input class="f" id="ap-cliente-busca" type="search" autocomplete="off" ' +
+    'placeholder="Digite o nome da cliente…" value="' +
+    esc((clienteById(clienteId) || {}).nome || "") + '">' +
+    '<div class="ap-results" id="ap-cliente-resultados"></div>' +
+    '<p class="ap-chosen" id="ap-cliente-escolhida"></p>' +
     '<div class="grid2"><div><label class="f">Data</label>' +
     '<input class="f" type="date" id="ap-date" value="' +
     day.getFullYear() + "-" + pad(day.getMonth() + 1) + "-" + pad(day.getDate()) + '"></div>' +
     '<div><label class="f">Duração (min)</label>' +
     '<input class="f" type="number" id="ap-dur" min="10" max="600" step="5" value="120"></div></div>' +
     '<label class="f">Horários livres</label><div id="ap-times"></div>' +
+    '<div class="grid2"><div><label class="f">Ou outro horário</label>' +
+    '<input class="f" type="time" id="ap-manual"></div>' +
+    '<div><label class="f">&nbsp;</label>' +
+    '<button class="btn btn-soft" id="ap-manual-use">Usar esse horário</button></div></div>' +
+    '<div id="ap-fora"></div>' +
     '<div class="grid2"><div><label class="f">Serviço</label>' +
     '<select class="f" id="ap-servico">' +
     servicePrices().map((sv) => '<option value="' + esc(sv.nome) + '">' +
@@ -1884,19 +2063,58 @@ function openApptForm(clienteId, preset) {
     '<div class="row"><button class="btn btn-primary" id="ap-save" disabled>Agendar</button></div>'
   );
   let chosen = null;
+  let chosenManual = false;
+  let foraConfirmado = false;
   let firstDraw = true;
+  let selectedClienteId = clienteId || null;
+  function durAtual() { return Number($("#ap-dur").value) || 120; }
+  function updateForaAviso() {
+    const box = $("#ap-fora");
+    if (!box) return;
+    if (!chosen) { box.innerHTML = ""; return; }
+    const fim = new Date(chosen.getTime() + durAtual() * 60000);
+    const aviso = avisoForaExpediente(chosen, fim);
+    if (!aviso) { box.innerHTML = ""; return; }
+    if (foraConfirmado) {
+      box.innerHTML = '<p class="small mt">Horário fora do expediente confirmado: ' +
+        esc(fmtTime(chosen)) + ". Pode agendar.</p>";
+      return;
+    }
+    box.innerHTML = '<div class="alert">' + esc(aviso) +
+      '<div class="row"><button class="btn btn-primary" id="ap-fora-ok">Continuar mesmo assim</button></div></div>';
+    $("#ap-fora-ok").onclick = () => {
+      foraConfirmado = true;
+      updateForaAviso();
+      $("#ap-save").disabled = !selectedClienteId;
+    };
+  }
+  function saveDisabled() {
+    if (!chosen || !selectedClienteId) return true;
+    const fim = new Date(chosen.getTime() + durAtual() * 60000);
+    return Boolean(avisoForaExpediente(chosen, fim)) && !foraConfirmado;
+  }
   function drawTimes() {
     const [y, m, d] = $("#ap-date").value.split("-").map(Number);
     const dur = Number($("#ap-dur").value) || 120;
-    const cliente = clienteById($("#ap-cliente").value);
+    const cliente = clienteById(selectedClienteId);
     if (cliente && cliente.duracao_media_min && !drawTimes.touched) {
       $("#ap-dur").value = cliente.duracao_media_min;
     }
     const times = y ? freeTimes(new Date(y, m - 1, d), Number($("#ap-dur").value) || dur, null) : [];
-    chosen = firstDraw && preset && times.some((t) => t.getTime() === preset.getTime())
-      ? new Date(preset.getTime()) : null;
+    if (firstDraw && preset) {
+      const fimPreset = new Date(preset.getTime() + durAtual() * 60000);
+      if (slotFits(preset, fimPreset, null)) {
+        chosen = new Date(preset.getTime());
+        chosenManual = !times.some((t) => t.getTime() === preset.getTime());
+        if (chosenManual) $("#ap-manual").value = fmtTime(preset);
+      }
+    } else if (!(chosenManual && chosen && y &&
+        sameDay(chosen, new Date(y, m - 1, d)))) {
+      chosen = null; chosenManual = false; foraConfirmado = false;
+    }
     firstDraw = false;
-    $("#ap-save").disabled = !chosen;
+    $("#ap-save").disabled = saveDisabled();
+    updateForaAviso();
     $("#ap-times").innerHTML = times.length
       ? '<div class="times">' + times.map((t) =>
           '<button class="pill' + (chosen && t.getTime() === chosen.getTime() ? " on" : "") +
@@ -1905,9 +2123,11 @@ function openApptForm(clienteId, preset) {
     document.querySelectorAll("#ap-times [data-t]").forEach((b) => {
       b.onclick = () => {
         chosen = new Date(Number(b.dataset.t));
+        chosenManual = false; foraConfirmado = false;
         document.querySelectorAll("#ap-times .pill").forEach((p) => p.classList.remove("on"));
         b.classList.add("on");
-        $("#ap-save").disabled = false;
+        $("#ap-save").disabled = saveDisabled();
+        updateForaAviso();
       };
     });
   }
@@ -1919,27 +2139,78 @@ function openApptForm(clienteId, preset) {
     }
   };
   $("#ap-servico").onchange = () => { applyService(); drawTimes(); };
-  $("#ap-cliente").onchange = () => {
-    drawTimes.touched = false;
-    const cliente = clienteById($("#ap-cliente").value);
-    const sv = cliente && priceForService(cliente.tecnica_padrao);
-    if (sv) $("#ap-servico").value = sv.nome;
-    applyService();
+  const buscaEl = $("#ap-cliente-busca");
+  const resultadosEl = $("#ap-cliente-resultados");
+  const escolhidaEl = $("#ap-cliente-escolhida");
+  function drawClienteResults() {
+    const termo = buscaEl.value;
+    const atual = clienteById(selectedClienteId);
+    if (atual && normBusca(termo) === normBusca(atual.nome)) {
+      resultadosEl.innerHTML = "";
+      escolhidaEl.textContent = "Cliente escolhida: " + atual.nome;
+      return;
+    }
+    escolhidaEl.textContent = "";
+    const achadas = filtrarClientes(state.clientes, termo, 8);
+    resultadosEl.innerHTML = achadas.length
+      ? achadas.map((c) =>
+          '<button class="ap-result" data-ap-cliente="' + c.id + '"><b>' + esc(c.nome) + "</b>" +
+          (c.tecnica_padrao ? "<small>" + esc(c.tecnica_padrao) + "</small>" : "") + "</button>").join("")
+      : '<p class="small" style="padding:12px 14px">Nenhuma cliente com esse nome. ' +
+        "Confira a escrita ou cadastre a cliente primeiro.</p>";
+    resultadosEl.querySelectorAll("[data-ap-cliente]").forEach((b) => {
+      b.onclick = () => {
+        selectedClienteId = b.dataset.apCliente;
+        const cliente = clienteById(selectedClienteId);
+        buscaEl.value = cliente ? cliente.nome : "";
+        drawTimes.touched = false;
+        const sv = cliente && priceForService(cliente.tecnica_padrao);
+        if (sv) $("#ap-servico").value = sv.nome;
+        applyService();
+        drawClienteResults();
+        drawTimes();
+      };
+    });
+  }
+  buscaEl.oninput = () => {
+    const atual = clienteById(selectedClienteId);
+    if (!atual || normBusca(buscaEl.value) !== normBusca(atual.nome)) selectedClienteId = null;
+    drawClienteResults();
     drawTimes();
   };
-  { const cliente = clienteById(clienteId || $("#ap-cliente").value);
+  buscaEl.onfocus = drawClienteResults;
+  drawClienteResults();
+  { const cliente = clienteById(selectedClienteId);
     const sv = cliente && priceForService(cliente.tecnica_padrao);
     if (sv) $("#ap-servico").value = sv.nome;
     applyService(); }
   $("#ap-date").onchange = drawTimes;
   $("#ap-dur").onchange = () => { drawTimes.touched = true; drawTimes(); };
+  $("#ap-manual-use").onclick = () => {
+    const [y, m, d] = $("#ap-date").value.split("-").map(Number);
+    const [hh, mm] = String($("#ap-manual").value || "").split(":").map(Number);
+    if (!y || Number.isNaN(hh)) { toast("Escolha o horário no campo ao lado."); return; }
+    const inicio = new Date(y, m - 1, d, hh, mm || 0, 0, 0);
+    const fim = new Date(inicio.getTime() + durAtual() * 60000);
+    if (!slotFits(inicio, fim, null)) {
+      toast("Esse horário bate com outro atendimento. Escolha outro horário.");
+      return;
+    }
+    chosen = inicio; chosenManual = true; foraConfirmado = false;
+    document.querySelectorAll("#ap-times .pill").forEach((p) => p.classList.remove("on"));
+    $("#ap-save").disabled = saveDisabled();
+    updateForaAviso();
+    if (!avisoForaExpediente(inicio, fim))
+      toast("Horário escolhido: " + fmtTime(inicio) + ". Toque em Agendar.");
+  };
   drawTimes();
   $("#ap-save").onclick = () => act(async () => {
     if (!chosen) throw new Error("Escolha um horário livre.");
     const dur = Number($("#ap-dur").value) || 120;
     const fim = new Date(chosen.getTime() + dur * 60000);
     if (!slotFits(chosen, fim, null)) throw new Error("Esse horário bate com outro atendimento.");
-    const cliente = clienteById($("#ap-cliente").value);
+    const cliente = clienteById(selectedClienteId);
+    if (!cliente) throw new Error("Escolha a cliente na busca primeiro.");
     await api("agendamentos", {
       method: "POST",
       body: {
@@ -2258,10 +2529,7 @@ function resumoHtml() {
     const day = addDays(today, i);
     if (isWorkDay(day)) vagos += freeTimes(day, 120, null).length;
   }
-  const sumidas = state.clientes.filter((c) => {
-    const lv = lastVisit(c);
-    return lv && daysBetween(lv, today) >= 45 && !futureApptOf(c.id);
-  }).length;
+  const sumidas = state.clientes.filter((c) => clienteSumida(c, today)).length;
   return '<h2 class="sec">Resumo da semana</h2>' +
     '<div class="stats">' +
     '<div class="stat"><b>' + doneWeek.length + "</b><span>clientes atendidas</span></div>" +
@@ -2395,19 +2663,11 @@ function maisHtml() {
     "Seus dados nunca ficam bloqueados.</p></div>" +
     linkHtml() +
     '<h2 class="sec">Preços</h2>' +
-    '<div class="card"><p class="small">Sua tabela de preços. Ao agendar, o programa ' +
-    "já preenche o valor e a duração pelo serviço escolhido. Você pode mudar quando quiser. " +
+    '<div class="card"><p class="small">Sua tabela de preços (' +
+    servicePrices().length + ' serviços). Ao agendar, o programa ' +
+    "já preenche o valor e a duração pelo serviço escolhido. " +
     "Por enquanto fica guardada neste aparelho.</p>" +
-    '<div class="price-head"><span>Serviço</span><span>Preço (R$)</span><span>Duração (min)</span><span></span></div>' +
-    servicePrices().map((sv, i) =>
-      '<div class="price-row" data-price-row="' + i + '">' +
-      '<input class="f price-name" value="' + esc(sv.nome) + '" placeholder="Serviço" aria-label="Nome do serviço">' +
-      '<input class="f price-val" type="number" min="0" step="0.01" value="' + Number(sv.preco || 0) + '" aria-label="Preço em reais">' +
-      '<input class="f price-dur" type="number" min="10" max="600" step="5" value="' + Number(sv.duracao || 120) + '" aria-label="Duração em minutos">' +
-      '<button class="btn btn-ghost price-del" data-price-del="' + i + '" aria-label="Apagar serviço">✕</button></div>'
-    ).join("") +
-    '<div class="row"><button class="btn btn-soft" id="price-add">+ Novo serviço</button>' +
-    '<button class="btn btn-primary" id="price-save">Salvar preços</button></div></div>' +
+    '<div class="row"><button class="btn btn-primary" id="price-open">Abrir tabela de preços</button></div></div>' +
     calcHtml() +
     '<h2 class="sec">Seus ajustes</h2>' +
     '<div class="card">' +
@@ -2449,6 +2709,59 @@ function maisHtml() {
     "Este programa nunca apaga nada da sua Google Agenda.</p>";
   return accordionMais(maisBody);
 }
+/* Preços em tela própria (modal espaçoso): um serviço por cartão,
+   nome em largura total, preço e duração abaixo. Antes era uma
+   grade espremida no Mais e os nomes cortavam no iPhone. */
+function openPrices() {
+  openModal(
+    "<h2>Tabela de preços</h2>" +
+    '<p class="sub">Nome do serviço, preço e duração. Ao agendar, o programa ' +
+    "preenche valor e duração pelo serviço escolhido.</p>" +
+    servicePrices().map((sv, i) =>
+      '<div class="price-card" data-price-row="' + i + '">' +
+      '<label class="f">Serviço</label>' +
+      '<input class="f price-name" value="' + esc(sv.nome) + '" placeholder="Nome do serviço" aria-label="Nome do serviço">' +
+      '<div class="grid2"><div><label class="f">Preço (R$)</label>' +
+      '<input class="f price-val" type="number" min="0" step="0.01" value="' + Number(sv.preco || 0) + '" aria-label="Preço em reais"></div>' +
+      '<div><label class="f">Duração (min)</label>' +
+      '<input class="f price-dur" type="number" min="10" max="600" step="5" value="' + Number(sv.duracao || 120) + '" aria-label="Duração em minutos"></div></div>' +
+      '<div class="price-del-row"><button class="price-del" data-price-del="' + i + '">Apagar este serviço</button></div></div>'
+    ).join("") +
+    '<div class="row"><button class="btn btn-soft" id="price-add">+ Novo serviço</button></div>' +
+    '<div class="row"><button class="btn btn-primary" id="price-save">Salvar preços</button></div>'
+  );
+  const readPrices = () => Array.from(document.querySelectorAll("[data-price-row]")).map((row) => ({
+    nome: row.querySelector(".price-name").value.trim(),
+    preco: Math.max(0, Number(row.querySelector(".price-val").value) || 0),
+    duracao: Math.max(10, Math.min(600, Number(row.querySelector(".price-dur").value) || 120)),
+  })).filter((x) => x.nome);
+  $("#price-save").onclick = () => {
+    const list = readPrices();
+    if (!list.length) { toast("Deixe pelo menos um serviço na tabela."); return; }
+    const ok = saveServicePrices(list);
+    toast(ok ? "Preços salvos." : "Não consegui salvar os preços neste aparelho.");
+    if (ok) { closeModal(); syncLinkProfile().then(render); }
+  };
+  $("#price-add").onclick = () => {
+    const list = readPrices();
+    list.push({ nome: "Novo serviço", preco: 0, duracao: 120 });
+    saveServicePrices(list);
+    openPrices();
+    const names = document.querySelectorAll(".price-name");
+    const last = names[names.length - 1];
+    if (last) { last.focus(); last.select(); last.scrollIntoView({ block: "center" }); }
+  };
+  document.querySelectorAll("[data-price-del]").forEach((b) => {
+    b.onclick = () => {
+      const list = readPrices();
+      list.splice(Number(b.dataset.priceDel), 1);
+      if (!list.length) { toast("Deixe pelo menos um serviço na tabela."); return; }
+      saveServicePrices(list);
+      openPrices();
+    };
+  });
+}
+
 function bindMais() {
   if (!state.openSections) state.openSections = new Set();
   document.querySelectorAll("details.acc").forEach((d) => {
@@ -2538,35 +2851,8 @@ function bindMais() {
       if (!updated.length) throw new Error("Não consegui trocar o plano. Atualize e tente de novo.");
     }, "Plano atualizado.");
   });
-  const readPrices = () => Array.from(document.querySelectorAll("[data-price-row]")).map((row) => ({
-    nome: row.querySelector(".price-name").value.trim(),
-    preco: Math.max(0, Number(row.querySelector(".price-val").value) || 0),
-    duracao: Math.max(10, Math.min(600, Number(row.querySelector(".price-dur").value) || 120)),
-  })).filter((x) => x.nome);
-  const priceSave = $("#price-save");
-  if (priceSave) priceSave.onclick = () => {
-    const list = readPrices();
-    if (!list.length) { toast("Deixe pelo menos um serviço na tabela."); return; }
-    const ok = saveServicePrices(list);
-    toast(ok ? "Preços salvos." : "Não consegui salvar os preços neste aparelho.");
-    if (ok) syncLinkProfile().then(render); else render();
-  };
-  const priceAdd = $("#price-add");
-  if (priceAdd) priceAdd.onclick = () => {
-    const list = readPrices();
-    list.push({ nome: "Novo serviço", preco: 0, duracao: 120 });
-    saveServicePrices(list);
-    render();
-  };
-  document.querySelectorAll("[data-price-del]").forEach((b) => {
-    b.onclick = () => {
-      const list = readPrices();
-      list.splice(Number(b.dataset.priceDel), 1);
-      if (!list.length) { toast("Deixe pelo menos um serviço na tabela."); return; }
-      saveServicePrices(list);
-      render();
-    };
-  });
+  const priceOpen = $("#price-open");
+  if (priceOpen) priceOpen.onclick = () => openPrices();
   const calcSave = $("#calc-save");
   if (calcSave) calcSave.onclick = () => {
     const v = {
