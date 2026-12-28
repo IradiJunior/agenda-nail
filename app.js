@@ -2290,15 +2290,25 @@ function resumoHtml() {
 function bindResumo() {}
 
 /* ---------- Mais: planos, ajustes, conta ---------- */
-/* Mais em sanfona: cada seção fechada, toca para expandir. */
+/* Mais em sanfona: cada seção fechada, toca para expandir.
+   Ordem das seções definida pelo Junior (28/12/2026): o que ela
+   usa todo dia primeiro, conta/plano/sobre no fim. */
+const ORDEM_MAIS = ["Link de agendamento", "Atalhos", "Preços",
+  "Calculadora de preço", "Seus ajustes", "Importar do Google Agenda",
+  "Meu plano", "Suporte e sugestões", "Sua conta", "Sobre o programa"];
 function accordionMais(html) {
   const parts = html.split('<h2 class="sec">');
   if (parts.length < 2) return html;
+  const secoes = parts.slice(1).map((part, idx) => {
+    const end = part.indexOf("</h2>");
+    return { title: part.slice(0, end), body: part.slice(end + 5), idx };
+  }).sort((a, b) => {
+    const pa = ORDEM_MAIS.indexOf(a.title), pb = ORDEM_MAIS.indexOf(b.title);
+    return (pa < 0 ? ORDEM_MAIS.length : pa) - (pb < 0 ? ORDEM_MAIS.length : pb) ||
+      a.idx - b.idx;
+  });
   let out = parts[0];
-  for (let i = 1; i < parts.length; i++) {
-    const end = parts[i].indexOf("</h2>");
-    const title = parts[i].slice(0, end);
-    const body = parts[i].slice(end + 5);
+  for (const { title, body } of secoes) {
     const open = state.openSections && state.openSections.has(title) ? " open" : "";
     const pedidos = title === "Link de agendamento" ? pendingPedidos().length : 0;
     const badge = pedidos
@@ -2703,11 +2713,10 @@ function convitesHtml() {
   const prontos = state.link.convitesReady !== false;
   const novo = state.novoConvite;
   const novoUrl = novo ? conviteUrl(novo) : "";
-  const recentes = (state.link.convites || []).slice(0, 5);
-  const rotulo = { aguardando: "aguardando", usado: "usado",
-    vencido: "vencido", cancelado: "cancelado" };
-  const classe = { aguardando: "salmon", usado: "ok",
-    vencido: "warn", cancelado: "bad" };
+  /* Só convite AGUARDANDO aparece na lista (Junior, 28/12/2026):
+     cancelado/usado/vencido some — cancelou, sumiu. */
+  const aguardando = (state.link.convites || [])
+    .filter((c) => conviteEstado(c) === "aguardando").slice(0, 5);
   return (prontos ? "" :
       '<div class="alert">Para ativar o link de uso único, o dono do ' +
       "programa precisa rodar de novo o arquivo <b>link-agendamento.sql</b> " +
@@ -2722,22 +2731,19 @@ function convitesHtml() {
         '<div class="row"><button class="btn btn-soft" id="convite-wa">' +
         "Enviar pelo WhatsApp</button></div>"
       : "") +
-    (recentes.length
-      ? recentes.map((c) => {
-          const estado = conviteEstado(c);
-          return '<div class="kv"><span>Convite de ' + esc(fmtDate(c.created_at)) +
-            " às " + esc(fmtTime(c.created_at)) +
-            ' <span class="chip ' + classe[estado] + '">' + rotulo[estado] +
-            "</span>" +
-            (estado === "aguardando"
-              ? '<br><small>vence ' + esc(fmtDate(c.expira_em)) + " às " +
-                esc(fmtTime(c.expira_em)) + "</small>" : "") +
-            "</span>" +
-            (estado === "aguardando"
-              ? '<button class="btn btn-ghost" data-convite-del="' + c.id +
-                '">Cancelar</button>' : "") +
-            "</div>";
-        }).join("")
+    (aguardando.length
+      ? aguardando.map((c) =>
+          '<div class="kv"><span>Convite de ' + esc(fmtDate(c.created_at)) +
+          " às " + esc(fmtTime(c.created_at)) +
+          ' <span class="chip salmon">aguardando</span>' +
+          '<br><small>vence ' + esc(fmtDate(c.expira_em)) + " às " +
+          esc(fmtTime(c.expira_em)) + "</small></span></div>" +
+          '<div class="row">' +
+          '<button class="btn btn-soft" data-convite-copy="' + c.id + '">Copiar</button>' +
+          '<button class="btn btn-soft" data-convite-wa="' + c.id + '">WhatsApp</button>' +
+          '<button class="btn btn-ghost" data-convite-del="' + c.id + '">Cancelar</button>' +
+          "</div>"
+        ).join("")
       : "");
 }
 function linkHtml() {
@@ -2866,22 +2872,32 @@ function bindLink() {
       if (!state.novoConvite) throw new Error("Não consegui gerar o link. Tente de novo.");
     }, "Link de uso único gerado. Vale por 24 horas. 🌸");
   };
-  const conviteCopy = $("#convite-copy");
-  if (conviteCopy) conviteCopy.onclick = async () => {
+  const copiarConvite = async (convite) => {
     try {
-      await navigator.clipboard.writeText(conviteUrl(state.novoConvite));
+      await navigator.clipboard.writeText(conviteUrl(convite));
       toast("Link de uso único copiado. Cole no WhatsApp da cliente. 🌸");
     } catch (e) { toast("Não consegui copiar. Segure o link e copie manualmente."); }
   };
-  const conviteWa = $("#convite-wa");
-  if (conviteWa) conviteWa.onclick = () => {
-    const url = conviteUrl(state.novoConvite);
+  const whatsConvite = (convite) => {
+    const url = conviteUrl(convite);
     if (!url) return;
     const opened = window.open(
       "https://api.whatsapp.com/send?text=" +
         encodeURIComponent(msgConviteWhats(url)), "_blank", "noopener");
     if (!opened) toast("O navegador bloqueou a abertura. Copie o link e cole no WhatsApp.");
   };
+  const conviteCopy = $("#convite-copy");
+  if (conviteCopy) conviteCopy.onclick = () => copiarConvite(state.novoConvite);
+  const conviteWa = $("#convite-wa");
+  if (conviteWa) conviteWa.onclick = () => whatsConvite(state.novoConvite);
+  const convitePorId = (id) =>
+    (state.link.convites || []).find((c) => c.id === id) || null;
+  document.querySelectorAll("[data-convite-copy]").forEach((b) => {
+    b.onclick = () => copiarConvite(convitePorId(b.dataset.conviteCopy));
+  });
+  document.querySelectorAll("[data-convite-wa]").forEach((b) => {
+    b.onclick = () => whatsConvite(convitePorId(b.dataset.conviteWa));
+  });
   document.querySelectorAll("[data-convite-del]").forEach((b) => {
     b.onclick = () => act(async () => {
       await api("convites_agendamento?id=eq." + q(b.dataset.conviteDel),
