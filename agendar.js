@@ -89,34 +89,103 @@ function daySegments(data, day) {
   return segs;
 }
 
-/* Grade de EXIBIÇÃO: como numa agenda de verdade, todo ocupado é
-   igual — real, de fachada e respiro viram um bloco contínuo só,
-   sem selo nenhum entregando qual é qual. Livre só aparece onde
-   há começo que cabe no serviço escolhido. Os alvos de troca
-   (inícios reais futuros) vão escondidos no bloco fundido e só
-   aparecem se a cliente tocar pedindo troca. */
+/* Grade de EXIBIÇÃO: como numa agenda de verdade cheia, cada
+   atendimento real é um bloco próprio "Ocupado" e o tempo vazio
+   não liberado (fachada) também aparece em blocos de tamanho
+   plausível de atendimento — nunca um blocão do dia inteiro,
+   nunca faixinha de respiro, e nenhum selo entregando qual é
+   qual. Respiro curto entre clientes some dentro do bloco
+   vizinho. Livre só aparece onde há começo que cabe no serviço
+   escolhido. O alvo de troca (início real futuro) vai escondido
+   no bloco e só age se a cliente tocar pedindo troca. */
+function fatiasFachada(inicio, fim) {
+  const totalMin = (fim - inicio) / 60000;
+  if (totalMin <= 150) return [{ inicio, fim }];
+  // Blocos de ~1h30–2h: reparte em unidades de 15 min o mais
+  // igualmente possível, resto pequeno fundido nos primeiros.
+  const n = Math.max(2, Math.round(totalMin / 105));
+  const unidades = Math.floor(totalMin / 15);
+  const base = Math.floor(unidades / n);
+  const resto = unidades % n;
+  const out = [];
+  let t = inicio;
+  for (let i = 0; i < n; i++) {
+    const dur = (base + (i < resto ? 1 : 0)) * 15 * 60000;
+    const ate = i === n - 1 ? fim : t + dur;
+    out.push({ inicio: t, fim: ate });
+    t = ate;
+  }
+  return out;
+}
 function displaySegments(data, service, day, nowMs) {
   const now = nowMs || Date.now();
   const slots = freeSlots(data, service, day, now);
-  const out = [];
+  const { start, end } = workWindow(data, day);
+  // Blocos livres: liberado sem ocupado e com começo que cabe.
+  const livres = [];
   daySegments(data, day).forEach((seg) => {
-    const starts = seg.tipo === "livre"
-      ? slots.filter((s) => s.getTime() >= seg.inicio && s.getTime() < seg.fim)
-        .map((s) => s.getTime())
-      : [];
-    const tipo = starts.length ? "livre" : "ocupado";
-    const alvos = seg.tipo === "ocupado_real" && seg.alvoInicio > now
-      ? [seg.alvoInicio] : [];
-    const last = out[out.length - 1];
-    if (last && last.tipo === tipo && last.fim === seg.inicio) {
+    if (seg.tipo !== "livre") return;
+    const starts = slots
+      .filter((s) => s.getTime() >= seg.inicio && s.getTime() < seg.fim)
+      .map((s) => s.getTime());
+    if (!starts.length) return;
+    const last = livres[livres.length - 1];
+    if (last && last.fim === seg.inicio) {
       last.fim = seg.fim;
       last.starts = last.starts.concat(starts);
-      alvos.forEach((a) => { if (!last.alvos.includes(a)) last.alvos.push(a); });
     } else {
-      out.push({ tipo, inicio: seg.inicio, fim: seg.fim, starts, alvos });
+      livres.push({ tipo: "livre", inicio: seg.inicio, fim: seg.fim, starts, alvos: [] });
     }
   });
-  return out;
+  const reais = ranges(data.ocupados)
+    .filter((o) => o.podeTroca)
+    .sort((a, b) => a.inicio - b.inicio);
+  const out = [];
+  // Intervalos ocupados = expediente menos blocos livres.
+  const intervalos = [];
+  let cursor = start.getTime();
+  livres.forEach((l) => {
+    if (l.inicio > cursor) intervalos.push({ inicio: cursor, fim: l.inicio });
+    cursor = Math.max(cursor, l.fim);
+  });
+  if (cursor < end.getTime()) intervalos.push({ inicio: cursor, fim: end.getTime() });
+  intervalos.forEach((iv) => {
+    const dentro = reais
+      .filter((o) => overlaps(iv.inicio, iv.fim, o.inicio, o.fim))
+      .map((o) => ({
+        alvo: o.inicio,
+        inicio: Math.max(iv.inicio, o.inicio),
+        fim: Math.min(iv.fim, o.fim),
+      }));
+    // Respiro curto (até 45 min) some no bloco vizinho: estende o
+    // atendimento anterior até o próximo começar; nas pontas do
+    // intervalo, estende o primeiro/último bloco real.
+    dentro.forEach((r, i) => {
+      const antes = r.inicio - (i ? dentro[i - 1].fim : iv.inicio);
+      if (antes > 0 && antes <= 45 * 60000) {
+        if (i) dentro[i - 1].fim = r.inicio;
+        else r.inicio = iv.inicio;
+      }
+    });
+    const ultimo = dentro[dentro.length - 1];
+    if (ultimo && iv.fim - ultimo.fim > 0 && iv.fim - ultimo.fim <= 45 * 60000)
+      ultimo.fim = iv.fim;
+    let t = iv.inicio;
+    dentro.forEach((r) => {
+      if (r.inicio > t)
+        fatiasFachada(t, r.inicio).forEach((f) =>
+          out.push({ tipo: "ocupado", inicio: f.inicio, fim: f.fim, starts: [], alvos: [] }));
+      out.push({
+        tipo: "ocupado", inicio: r.inicio, fim: r.fim, starts: [],
+        alvos: r.alvo > now ? [r.alvo] : [],
+      });
+      t = Math.max(t, r.fim);
+    });
+    if (t < iv.fim)
+      fatiasFachada(t, iv.fim).forEach((f) =>
+        out.push({ tipo: "ocupado", inicio: f.inicio, fim: f.fim, starts: [], alvos: [] }));
+  });
+  return out.concat(livres).sort((a, b) => a.inicio - b.inicio);
 }
 
 /* Link de uso único morto (usado/vencido/cancelado): tela amigável,
@@ -233,8 +302,8 @@ if (typeof document !== "undefined") {
         return '<button type="button" class="pub-seg ocupado" data-ocupado="' + i +
           '"><span>' + label + '</span><b>Ocupado</b></button>';
       }).join("") + "</div>" +
-      '<p class="small pub-troca-dica">Precisa muito de um horário ocupado? ' +
-      "Toque nele para pedir uma troca 💅</p>" +
+      '<p class="pub-troca-dica"><strong>Precisa muito de um horário ocupado? ' +
+      "Toque nele para pedir uma troca 💅</strong></p>" +
       (slots.length ? "" :
         '<p class="small">Nenhum horário livre neste dia para este serviço. ' +
         "Tente outro dia — ou toque num horário ocupado para pedir uma troca.</p>") +
@@ -255,9 +324,8 @@ if (typeof document !== "undefined") {
     });
     if (pub.choice) renderForm();
   }
-  /* Toque num bloco ocupado: se dentro dele há atendimento de
-     verdade, abre o pedido de troca (com escolha do horário
-     quando o bloco fundido tem mais de um); se não há, aviso
+  /* Toque num bloco ocupado: se ele é atendimento de verdade,
+     abre o pedido de troca daquele horário; se é fachada, aviso
      gentil e genérico, sem gerar pedido nem revelar nada. */
   function tocarOcupado(seg) {
     const box = $("#pub-form");

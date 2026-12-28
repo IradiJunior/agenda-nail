@@ -308,7 +308,8 @@ details.acc[open] .acc-chev{transform:rotate(90deg)}
 .pub-seg span{color:var(--muted);font-weight:700;font-variant-numeric:tabular-nums}
 .pub-seg.ocupado{background:var(--nude);color:#a08a7f;font:inherit;cursor:pointer}
 .pub-seg.ocupado b{color:#a08a7f}
-.pub-troca-dica{text-align:center;margin-top:10px}
+.pub-troca-dica{text-align:center;margin-top:14px;background:var(--salmon-soft);border:1.5px solid var(--salmon);border-radius:16px;padding:14px 16px;font-size:15px;line-height:1.45;color:var(--salmon-dark);box-shadow:var(--shadow)}
+.pub-troca-dica strong{font-weight:800}
 .pub-alvos{justify-content:flex-start;margin-top:10px}
 .pub-seg.livre{background:#eef6f1;border-color:#cfe5d8}
 .pub-slots{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
