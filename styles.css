@@ -290,3 +290,29 @@ details.acc[open] .acc-chev{transform:rotate(90deg)}
 .acc-body .card{box-shadow:none}
 .sec2{font-size:17px;font-weight:800;margin:16px 2px 10px}
 .price-head{display:grid;grid-template-columns:1fr 92px 76px 40px;gap:8px;padding:0 2px 6px;font-size:12px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.02em}
+
+/* ---------- link público de agendamento ---------- */
+.pub-head{text-align:center;padding:34px 6px 4px}
+.pub-head .flower{font-size:40px;color:var(--salmon-dark)}
+.pub-head h1{font-size:28px;font-weight:800;letter-spacing:-.4px;margin:6px 0}
+.pub-head .sub{color:var(--muted);max-width:360px;margin:0 auto}
+.pub-days{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 10px;-webkit-overflow-scrolling:touch}
+.pub-day{flex:none;padding:10px 14px;border-radius:999px;background:#fff;border:1.5px solid var(--line);font-weight:700;font-size:14px;text-transform:capitalize}
+.pub-day.on{border-color:var(--salmon);background:var(--salmon-soft);color:var(--salmon-dark)}
+.pub-grid{display:flex;flex-direction:column;gap:8px}
+.pub-seg{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:left;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:14px}
+.pub-seg span{color:var(--muted);font-weight:700;font-variant-numeric:tabular-nums}
+.pub-seg.ocupado{background:var(--nude);color:#a08a7f}
+.pub-seg.ocupado b{color:#a08a7f}
+.pub-seg.ocupado small{display:block;font-size:11px;color:var(--salmon-dark);font-weight:700}
+.pub-seg.livre{background:#eef6f1;border-color:#cfe5d8}
+.pub-slots{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.pub-slot{padding:10px 16px;border-radius:999px;background:var(--salmon);color:#fff;font-weight:800;font-size:15px;box-shadow:var(--shadow)}
+.pub-slot:active{transform:scale(.96)}
+.pub-form{margin-top:16px}
+.pub-foot{margin-top:18px;text-align:center}
+/* pedidos do link dentro do programa */
+.pedido-row{border-bottom:1px dashed var(--line);padding:12px 0}
+.pedido-row:last-child{border-bottom:none}
+.pedido-row .row{margin-top:8px}
+.link-url{word-break:break-all;background:var(--salmon-soft);border-radius:12px;padding:12px 14px;font-size:13px;font-weight:700;color:var(--salmon-dark)}

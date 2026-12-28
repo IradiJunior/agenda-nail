@@ -14,6 +14,7 @@ const state = {
   session: null, user: null, designer: null, config: null,
   clientes: [], agendamentos: [], atendimentos: [], recusas: [],
   view: "hoje", day: startOfDay(new Date()), search: "", agendaMode: "semana",
+  link: { ready: null, liberados: [], pedidos: [] },
   loading: true, error: "", loginError: "", busy: false,
 };
 
@@ -50,6 +51,8 @@ function friendlyError(err) {
   const m = String((err && err.message) || err || "");
   if (/missing OAuth secret|Unsupported provider/i.test(m))
     return "O login com o Google ainda não está completo no servidor: falta salvar a chave secreta do Google no Supabase (Authentication → Sign In / Providers → Google → Client Secret → Save). Avise o dono do programa.";
+  if (/horarios_liberados|pedidos_agendamento|link_token|link_ativo|estudio_nome|servicos/i.test(m))
+    return "O link de agendamento ainda não foi ativado no banco. O dono precisa rodar uma vez o arquivo link-agendamento.sql no SQL Editor do Supabase. O resto do programa continua normal.";
   if (/suporte_mensagens|PGRST205|42P01|relation .* does not exist|Could not find the table/i.test(m))
     return "O suporte ainda não foi ativado no servidor. Tente de novo mais tarde. O resto do programa continua normal.";
   if (/permission denied|42501/i.test(m))
@@ -137,6 +140,7 @@ async function signOut() {
   saveSession(null);
   state.user = null; state.designer = null; state.config = null;
   state.clientes = []; state.agendamentos = []; state.atendimentos = []; state.recusas = [];
+  state.link = { ready: null, liberados: [], pedidos: [] };
   render();
 }
 async function fetchUser() {
@@ -203,6 +207,54 @@ async function loadAll() {
   state.agendamentos = agendamentos;
   state.atendimentos = atendimentos;
   state.recusas = recusas;
+  await loadLinkData();
+}
+/* Link público: carrega separado para não derrubar o programa
+   inteiro se o SQL do link ainda não tiver rodado no banco. */
+async function loadLinkData() {
+  try {
+    const uid = state.user.id;
+    const [liberados, pedidos] = await Promise.all([
+      api("horarios_liberados?designer_id=eq." + q(uid) +
+        "&deleted_at=is.null&order=inicio.asc&limit=500&select=*"),
+      api("pedidos_agendamento?designer_id=eq." + q(uid) +
+        "&deleted_at=is.null&order=created_at.desc&limit=500&select=*"),
+    ]);
+    state.link = { ready: true, liberados, pedidos };
+    await syncLinkProfile();
+  } catch (e) {
+    state.link = { ready: false, liberados: [], pedidos: [] };
+  }
+}
+/* Preços e nome do estúdio moram neste aparelho; para a página
+   pública enxergar, espelha no banco quando o link está ativo. */
+async function syncLinkProfile() {
+  if (!state.link.ready || !state.user) return;
+  try {
+    const servicos = servicePrices();
+    const atual = (state.config && state.config.servicos) || [];
+    if (JSON.stringify(atual) !== JSON.stringify(servicos)) {
+      const updated = await api("configuracoes?designer_id=eq." + q(state.user.id),
+        { method: "PATCH", body: { servicos } });
+      if (updated[0]) state.config = updated[0];
+    }
+    const estudio = studioProfile().nome || "";
+    if (state.designer && (state.designer.estudio_nome || "") !== estudio) {
+      const updated = await api("designers?id=eq." + q(state.user.id),
+        { method: "PATCH", body: { estudio_nome: estudio } });
+      if (updated[0]) state.designer = updated[0];
+    }
+  } catch (e) { /* espelho é opcional; não trava o programa */ }
+}
+function pendingPedidos() {
+  return (state.link.pedidos || []).filter((p) =>
+    p.status === "pendente" || p.status === "troca_perguntando");
+}
+function publicLinkUrl() {
+  const token = state.designer && state.designer.link_token;
+  if (!token) return "";
+  return location.origin + location.pathname.replace(/[^/]*$/, "") +
+    "agendar.html?d=" + encodeURIComponent(token);
 }
 async function reload() {
   try { await loadAll(); state.error = ""; }
@@ -601,11 +653,15 @@ function tabsHtml() {
     ["resumo", "☰", "Resumo"], ["mais", "···", "Mais"],
   ];
   const pendentes = pendingTomorrowConfirmations().length;
+  const pedidosPendentes = pendingPedidos().length;
   return '<nav class="tabs">' + tabs.map(([v, ic, label]) =>
     '<button data-view="' + v + '" class="' + (state.view === v ? "on" : "") + '">' +
     (v === "hoje" && pendentes
       ? '<span class="tab-badge" aria-label="' + pendentes + ' confirmações de amanhã pendentes">' +
         pendentes + "</span>" : "") +
+    (v === "mais" && pedidosPendentes
+      ? '<span class="tab-badge" aria-label="' + pedidosPendentes + ' pedidos do link aguardando">' +
+        pedidosPendentes + "</span>" : "") +
     '<span class="ic">' + ic + "</span>" + label + "</button>").join("") + "</nav>";
 }
 function bindShell() {
@@ -2038,6 +2094,7 @@ function maisHtml() {
     ]) +
     '<p class="small">Sem fidelidade e sem multa. Reembolso em até 7 dias se não gostar. ' +
     "Seus dados nunca ficam bloqueados.</p></div>" +
+    linkHtml() +
     '<h2 class="sec">Preços</h2>' +
     '<div class="card"><p class="small">Sua tabela de preços. Ao agendar, o programa ' +
     "já preenche o valor e a duração pelo serviço escolhido. Você pode mudar quando quiser. " +
@@ -2191,8 +2248,9 @@ function bindMais() {
   if (priceSave) priceSave.onclick = () => {
     const list = readPrices();
     if (!list.length) { toast("Deixe pelo menos um serviço na tabela."); return; }
-    toast(saveServicePrices(list) ? "Preços salvos." : "Não consegui salvar os preços neste aparelho.");
-    render();
+    const ok = saveServicePrices(list);
+    toast(ok ? "Preços salvos." : "Não consegui salvar os preços neste aparelho.");
+    if (ok) syncLinkProfile().then(render); else render();
   };
   const priceAdd = $("#price-add");
   if (priceAdd) priceAdd.onclick = () => {
@@ -2243,7 +2301,286 @@ function bindMais() {
   const del = $("#delete-examples"); if (del) del.onclick = deleteExamples;
   const out = $("#sign-out"); if (out) out.onclick = signOut;
   const sup = $("#open-support"); if (sup) sup.onclick = openSupport;
+  bindLink();
 }
+/* ---------- link público de agendamento ----------
+   A designer libera períodos; a cliente só vê esses como livres
+   e o resto como "Ocupado". Pedido cai pendente para aprovar.
+   Troca: só horário ocupado de verdade, e ninguém fala com a
+   outra cliente sem a designer aprovar antes. */
+function normWhats(v) {
+  let d = String(v || "").replace(/\D/g, "");
+  if (d.startsWith("55") && d.length >= 12) d = d.slice(2);
+  if (d.startsWith("0")) d = d.slice(1);
+  return d;
+}
+function clienteByWhats(whats) {
+  const alvo = normWhats(whats);
+  return state.clientes.find((c) => normWhats(c.whatsapp) === alvo) || null;
+}
+/* Começos livres dentro dos períodos liberados (para oferecer
+   na troca), respeitando agendamentos, pedidos pendentes e respiro. */
+function liberatedFreeStarts(durMin, ignoreApptId) {
+  const respiro = ((state.config && state.config.respiro_min) || 0) * 60000;
+  const busy = activeAppts().filter((a) => a.id !== ignoreApptId)
+    .map((a) => [new Date(a.inicio).getTime(), new Date(a.fim).getTime()]);
+  (state.link.pedidos || [])
+    .filter((p) => p.tipo === "agendamento" && p.status === "pendente")
+    .forEach((p) => busy.push([new Date(p.inicio_desejado).getTime(),
+      new Date(p.fim_desejado).getTime()]));
+  const out = [];
+  const now = Date.now();
+  (state.link.liberados || []).forEach((l) => {
+    let t = Math.ceil(new Date(l.inicio).getTime() / (30 * 60000)) * (30 * 60000);
+    const fimLib = new Date(l.fim).getTime();
+    for (; t + durMin * 60000 <= fimLib; t += 30 * 60000) {
+      if (t < now + 30 * 60000) continue;
+      const fim = t + durMin * 60000;
+      if (!busy.some(([bi, bf]) => t < bf + respiro && bi < fim + respiro))
+        out.push(new Date(t));
+    }
+  });
+  return out.sort((a, b) => a - b);
+}
+function pedidoQuando(p) {
+  return fmtDate(p.inicio_desejado) + " às " + fmtTime(p.inicio_desejado);
+}
+function linkHtml() {
+  const head = '<h2 class="sec">Link de agendamento</h2>';
+  if (!state.link.ready) {
+    return head + '<div class="card"><p class="small">Seu link para a cliente ' +
+      "agendar sozinha, só nos horários que você liberar. O resto da agenda " +
+      "aparece como <b>Ocupado</b> para ela, mesmo estando vazio.</p>" +
+      '<div class="alert">Para ativar, o dono do programa precisa rodar uma vez ' +
+      "o arquivo <b>link-agendamento.sql</b> no SQL Editor do Supabase. " +
+      "Depois é só atualizar esta tela.</div></div>";
+  }
+  const url = publicLinkUrl();
+  const ativo = !state.designer || state.designer.link_ativo !== false;
+  const futuros = (state.link.liberados || [])
+    .filter((l) => new Date(l.fim) > new Date());
+  const pendentes = (state.link.pedidos || []).filter((p) => p.status === "pendente");
+  const trocas = (state.link.pedidos || [])
+    .filter((p) => p.tipo === "troca" && p.status === "troca_perguntando");
+  const today = startOfDay(new Date());
+  const dateVal = today.getFullYear() + "-" + pad(today.getMonth() + 1) + "-" + pad(today.getDate());
+  return head + '<div class="card">' +
+    '<p class="small">Mande este link para a cliente (WhatsApp ou bio). Ela só ' +
+    "enxerga livre o que você liberar aqui embaixo; o resto aparece como " +
+    "<b>Ocupado</b>, sem nome de ninguém. O pedido dela cai aqui para você " +
+    "aprovar — nada é marcado sozinho.</p>" +
+    (url ? '<p class="link-url">' + esc(url) + "</p>" : "") +
+    '<div class="row"><button class="btn btn-primary" id="link-copy">Copiar meu link</button></div>' +
+    '<div class="row"><button class="btn btn-soft" id="link-toggle">' +
+    (ativo ? "Pausar o link" : "Ativar o link") + "</button></div>" +
+    (ativo ? "" : '<p class="small">Link pausado: quem abrir vê que ele não está ativo.</p>') +
+    "<h3 class=\"sec2\">Liberar horários</h3>" +
+    '<label class="f" for="lib-data">Dia</label>' +
+    '<input class="f" type="date" id="lib-data" value="' + dateVal + '">' +
+    '<div class="grid2"><div><label class="f" for="lib-inicio">Das</label>' +
+    '<input class="f" type="time" id="lib-inicio" value="08:00"></div>' +
+    '<div><label class="f" for="lib-fim">Até</label>' +
+    '<input class="f" type="time" id="lib-fim" value="12:00"></div></div>' +
+    '<div class="row"><button class="btn btn-primary" id="lib-add">Liberar esse período</button></div>' +
+    (futuros.length
+      ? futuros.map((l) =>
+          '<div class="kv"><span>' + esc(fmtDate(l.inicio)) + " · " +
+          esc(fmtTime(l.inicio)) + "–" + esc(fmtTime(l.fim)) + "</span>" +
+          '<button class="btn btn-ghost" data-lib-del="' + l.id + '">Remover</button></div>'
+        ).join("")
+      : '<p class="small">Nenhum período liberado ainda. Libere, por exemplo, ' +
+        "sexta de manhã ou sábado à tarde.</p>") +
+    "</div>" +
+    '<div class="card"><h3>Pedidos aguardando você' +
+    (pendentes.length ? ' <span class="chip salmon">' + pendentes.length + "</span>" : "") +
+    "</h3>" +
+    (pendentes.length
+      ? pendentes.map((p) =>
+          '<div class="pedido-row"><b>' + esc(p.nome) + "</b> " +
+          '<span class="chip ' + (p.tipo === "troca" ? "warn" : "salmon") + '">' +
+          (p.tipo === "troca" ? "pediu troca" : "quer agendar") + "</span>" +
+          '<p class="small">' + esc(p.servico) + " · " + esc(fmtMoney(p.preco)) +
+          " · " + esc(pedidoQuando(p)) + " · WhatsApp " + esc(p.whatsapp) + "</p>" +
+          '<div class="row"><button class="btn btn-primary" data-pedido-ok="' + p.id + '">' +
+          (p.tipo === "troca" ? "Aprovar e perguntar à outra cliente" : "Aprovar e agendar") +
+          '</button></div><div class="row"><button class="btn btn-ghost" data-pedido-no="' +
+          p.id + '">Recusar</button></div></div>'
+        ).join("")
+      : '<p class="small">Nenhum pedido novo. Quando uma cliente pedir pelo link, ' +
+        "ele aparece aqui e o número acende na aba Mais.</p>") +
+    "</div>" +
+    (trocas.length
+      ? '<div class="card"><h3>Trocas em andamento</h3>' +
+        trocas.map((p) => {
+          const alvo = state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
+          const dona = alvo && clienteById(alvo.cliente_id);
+          return '<div class="pedido-row"><b>' + esc(p.nome) + "</b> quer o horário de " +
+            esc(pedidoQuando(p)) +
+            (dona ? " (hoje é da " + esc(firstName(dona.nome)) + ")" : "") +
+            '<p class="small">Envie a mensagem pronta para a cliente do horário. ' +
+            "Se ela topar, registre o aceite aqui e o programa faz a troca.</p>" +
+            '<div class="row"><button class="btn btn-soft" data-troca-msg="' + p.id +
+            '">Mensagem pronta para a outra cliente</button></div>' +
+            '<div class="row"><button class="btn btn-primary" data-troca-aceite="' + p.id +
+            '">Ela topou — registrar a troca</button></div>' +
+            '<div class="row"><button class="btn btn-ghost" data-pedido-no="' + p.id +
+            '">Ela não topou / cancelar troca</button></div></div>';
+        }).join("") + "</div>"
+      : "");
+}
+async function ensureClienteDoPedido(p) {
+  const existente = clienteByWhats(p.whatsapp);
+  if (existente) return existente;
+  const created = await api("clientes", {
+    method: "POST",
+    body: { designer_id: state.user.id, nome: p.nome, whatsapp: p.whatsapp },
+  });
+  return created[0];
+}
+function bindLink() {
+  if (!state.link.ready) return;
+  const copy = $("#link-copy");
+  if (copy) copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(publicLinkUrl());
+      toast("Link copiado. Cole no WhatsApp ou na bio. 🌸");
+    } catch (e) { toast("Não consegui copiar. Segure o link e copie manualmente."); }
+  };
+  const toggle = $("#link-toggle");
+  if (toggle) toggle.onclick = () => act(async () => {
+    const ativo = !state.designer || state.designer.link_ativo !== false;
+    const updated = await api("designers?id=eq." + q(state.user.id),
+      { method: "PATCH", body: { link_ativo: !ativo } });
+    if (!updated.length) throw new Error("Não consegui mudar o link. Atualize e tente de novo.");
+  }, "Link atualizado.");
+  const add = $("#lib-add");
+  if (add) add.onclick = () => act(async () => {
+    const dia = $("#lib-data").value;
+    const ini = $("#lib-inicio").value, fim = $("#lib-fim").value;
+    if (!dia || !ini || !fim) throw new Error("Escolha o dia e os horários.");
+    const inicio = new Date(dia + "T" + ini + ":00");
+    const fimD = new Date(dia + "T" + fim + ":00");
+    if (!(fimD > inicio)) throw new Error("O horário final precisa ser depois do inicial.");
+    if (fimD < new Date()) throw new Error("Esse período já passou. Escolha um dia futuro.");
+    await api("horarios_liberados", {
+      method: "POST",
+      body: { designer_id: state.user.id,
+        inicio: inicio.toISOString(), fim: fimD.toISOString() },
+    });
+  }, "Período liberado. Já aparece livre no seu link.");
+  document.querySelectorAll("[data-lib-del]").forEach((b) => {
+    b.onclick = () => act(async () => {
+      await api("horarios_liberados?id=eq." + q(b.dataset.libDel),
+        { method: "PATCH", body: { deleted_at: new Date().toISOString() } });
+    }, "Período removido do link.");
+  });
+  document.querySelectorAll("[data-pedido-no]").forEach((b) => {
+    b.onclick = () => act(async () => {
+      await api("pedidos_agendamento?id=eq." + q(b.dataset.pedidoNo),
+        { method: "PATCH", body: { status: "recusado" } });
+    }, "Pedido recusado. Se quiser, avise a cliente no WhatsApp.");
+  });
+  document.querySelectorAll("[data-pedido-ok]").forEach((b) => {
+    b.onclick = () => {
+      const p = (state.link.pedidos || []).find((x) => x.id === b.dataset.pedidoOk);
+      if (!p) return;
+      if (p.tipo === "troca") {
+        act(async () => {
+          await api("pedidos_agendamento?id=eq." + q(p.id),
+            { method: "PATCH", body: { status: "troca_perguntando" } });
+        }, "Troca aprovada por você. Agora envie a mensagem pronta à outra cliente.");
+        return;
+      }
+      act(async () => {
+        const cliente = await ensureClienteDoPedido(p);
+        const created = await api("agendamentos", {
+          method: "POST",
+          body: { designer_id: state.user.id, cliente_id: cliente.id,
+            tipo: "atendimento", servico: p.servico,
+            inicio: p.inicio_desejado, fim: p.fim_desejado,
+            valor: p.preco, status: "agendado" },
+        });
+        await api("pedidos_agendamento?id=eq." + q(p.id), {
+          method: "PATCH",
+          body: { status: "aprovado", cliente_id: cliente.id,
+            agendamento_criado_id: created[0].id },
+        });
+      }, "Agendado! Avise a " + firstName(p.nome) + " no WhatsApp que está confirmado. 💅");
+    };
+  });
+  document.querySelectorAll("[data-troca-msg]").forEach((b) => {
+    b.onclick = () => {
+      const p = (state.link.pedidos || []).find((x) => x.id === b.dataset.trocaMsg);
+      const alvo = p && state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
+      const dona = alvo && clienteById(alvo.cliente_id);
+      if (!p || !alvo || !dona) { toast("Não achei a cliente desse horário."); return; }
+      const durAlvo = Math.round((new Date(alvo.fim) - new Date(alvo.inicio)) / 60000);
+      const opcoes = liberatedFreeStarts(durAlvo, alvo.id).slice(0, 3);
+      const lista = opcoes.length
+        ? opcoes.map((d) => fmtDate(d) + " às " + fmtTime(d)).join(", ")
+        : "um horário que fique bom para você";
+      openMessage("Perguntar sobre a troca", dona,
+        "Oi, " + firstName(dona.nome) + "! 💅 Surgiu uma cliente precisando muito " +
+        "do seu horário de " + fmtDate(alvo.inicio) + " às " + fmtTime(alvo.inicio) +
+        ". Você toparia mudar para " + lista + "? Sem problema nenhum se não der, " +
+        "seu horário continua seu. 🌸");
+    };
+  });
+  document.querySelectorAll("[data-troca-aceite]").forEach((b) => {
+    b.onclick = () => {
+      const p = (state.link.pedidos || []).find((x) => x.id === b.dataset.trocaAceite);
+      const alvo = p && state.agendamentos.find((a) => a.id === p.agendamento_alvo_id);
+      if (!p || !alvo) { toast("Não achei o horário da troca."); return; }
+      const durAlvo = Math.round((new Date(alvo.fim) - new Date(alvo.inicio)) / 60000);
+      const opcoes = liberatedFreeStarts(durAlvo, alvo.id).slice(0, 12);
+      if (!opcoes.length) {
+        toast("Libere um período novo primeiro, para a outra cliente ter para onde ir.");
+        return;
+      }
+      openModal("<h2>Registrar a troca</h2>" +
+        '<p class="sub">Para qual horário liberado a cliente atual vai? ' +
+        "O horário dela passa para " + esc(firstName(p.nome)) + ".</p>" +
+        '<div class="pills">' + opcoes.map((d) =>
+          '<button type="button" class="pill" data-troca-novo="' + d.getTime() + '">' +
+          esc(fmtDate(d)) + "<small>" + esc(fmtTime(d)) + "</small></button>").join("") +
+        "</div>");
+      document.querySelectorAll("[data-troca-novo]").forEach((btn) => {
+        btn.onclick = () => act(async () => {
+          const novoInicio = new Date(Number(btn.dataset.trocaNovo));
+          const novoFim = new Date(novoInicio.getTime() + durAlvo * 60000);
+          // Move a cliente atual primeiro; se a nova marcação falhar, volta.
+          await api("agendamentos?id=eq." + q(alvo.id), {
+            method: "PATCH",
+            body: { inicio: novoInicio.toISOString(), fim: novoFim.toISOString() },
+          });
+          try {
+            const cliente = await ensureClienteDoPedido(p);
+            const created = await api("agendamentos", {
+              method: "POST",
+              body: { designer_id: state.user.id, cliente_id: cliente.id,
+                tipo: "atendimento", servico: p.servico,
+                inicio: p.inicio_desejado, fim: p.fim_desejado,
+                valor: p.preco, status: "agendado" },
+            });
+            await api("pedidos_agendamento?id=eq." + q(p.id), {
+              method: "PATCH",
+              body: { status: "concluido", cliente_id: cliente.id,
+                agendamento_criado_id: created[0].id },
+            });
+          } catch (e) {
+            await api("agendamentos?id=eq." + q(alvo.id), {
+              method: "PATCH",
+              body: { inicio: alvo.inicio, fim: alvo.fim },
+            }).catch(() => {});
+            throw e;
+          }
+          closeModal();
+        }, "Troca feita! Avise as duas clientes no WhatsApp. 🌸");
+      });
+    };
+  });
+}
+
 /* ---------- suporte e sugestões ----------
    A designer grava em suporte_mensagens e vê só as próprias mensagens. */
 const SUPPORT_TYPES = { problema: "Problema", sugestao: "Sugestão", duvida: "Dúvida" };
