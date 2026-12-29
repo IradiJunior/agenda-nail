@@ -299,6 +299,7 @@ async function loadAll() {
     state.config = created[0];
   }
   state.clientes = clientes;
+  aplicarRetornosPersonalizados();
   state.agendamentos = agendamentos;
   state.atendimentos = atendimentos;
   state.recusas = recusas;
@@ -1062,7 +1063,16 @@ function openMateriais() {
         esc(fmtMoney(r.materialDetalhado)) + "</b></div>" : "") +
     c.materiais.map((m, i) => {
       const custo = materialCustoAtend(m, r.atendMes);
-      return '<div class="price-card" data-mat-row="' + i + '">' +
+      const aberto = !(custo > 0);
+      return '<div class="price-card mat-card' + (aberto ? " open" : "") +
+        '" data-mat-row="' + i + '">' +
+        '<button type="button" class="mat-head" data-mat-toggle="' + i +
+        '" aria-expanded="' + aberto + '">' +
+        '<span class="mat-head-nome">' + esc(m.nome || "Material sem nome") + "</span>" +
+        '<span class="mat-head-custo">' + (custo > 0
+          ? esc(fmtMoney(custo)) + " por atendimento" : "falta preencher") + "</span>" +
+        '<span class="acc-chev">›</span></button>' +
+        '<div class="mat-body"' + (aberto ? "" : " hidden") + ">" +
         '<label class="f">Material</label>' +
         '<input class="f mat-nome" value="' + esc(m.nome) + '" placeholder="Nome do material" aria-label="Nome do material">' +
         '<label class="f">Tipo</label><select class="f mat-tipo" aria-label="Tipo do material">' +
@@ -1084,7 +1094,7 @@ function openMateriais() {
           : "Preencha valor e " + (m.tipo === "equip" ? "quantos meses dura" : "quantas clientes rende") +
             " para entrar na conta.") + "</p>" +
         '<div class="price-del-row"><button class="price-del" data-mat-del="' + i +
-        '">Apagar este material</button></div></div>';
+        '">Apagar este material</button></div></div></div>';
     }).join("") +
     '<label class="f">Adicionar das sugestões — consumíveis</label>' +
     '<div class="sug-row">' + sug("uso") + "</div>" +
@@ -1111,6 +1121,27 @@ function openMateriais() {
     toast(res.local || res.banco ? msg : "Não consegui salvar neste aparelho.");
     return res;
   };
+  /* Material preenchido recolhe para a linha resumo; tocar expande.
+     Novo ou incompleto já abre para preencher. */
+  document.querySelectorAll("[data-mat-toggle]").forEach((b) => {
+    b.onclick = () => {
+      const card = b.closest("[data-mat-row]");
+      const body = card.querySelector(".mat-body");
+      const abrir = body.hidden;
+      body.hidden = !abrir;
+      card.classList.toggle("open", abrir);
+      b.setAttribute("aria-expanded", String(abrir));
+      if (!abrir) {
+        const m = readMateriais()[Number(b.dataset.matToggle)];
+        if (m) {
+          const custo = materialCustoAtend(m, r.atendMes);
+          card.querySelector(".mat-head-nome").textContent = m.nome || "Material sem nome";
+          card.querySelector(".mat-head-custo").textContent = custo > 0
+            ? fmtMoney(custo) + " por atendimento" : "falta preencher";
+        }
+      }
+    };
+  });
   document.querySelectorAll("[data-mat-sug]").forEach((b) => {
     b.onclick = async () => {
       const materiais = readMateriais();
@@ -1631,6 +1662,44 @@ function nextCandidate(vagoId) {
   });
 }
 
+/* Retorno personalizado: o banco só aceita 14/21/28/35 na coluna
+   retorno_intervalo_dias (check constraint). O prazo escolhido pela
+   designer para cada cliente mora no jsonb configuracoes.mensagens
+   (retornos_personalizados: { cliente_id: dias }), sem SQL novo, e é
+   aplicado por cima da coluna ao carregar. Escolher um prazo padrão
+   apaga o personalizado daquela cliente. */
+const RETORNOS_PADRAO = [14, 21, 28, 35];
+function retornosPersonalizados() {
+  return (state.config && state.config.mensagens &&
+    state.config.mensagens.retornos_personalizados) || {};
+}
+function aplicarRetornosPersonalizados() {
+  const mapa = retornosPersonalizados();
+  (state.clientes || []).forEach((cl) => {
+    const dias = Number(mapa[cl.id]);
+    if (dias >= 1 && dias <= 365) cl.retorno_intervalo_dias = dias;
+  });
+}
+async function salvarRetornoCliente(clienteId, dias) {
+  dias = Math.max(1, Math.min(365, Math.round(Number(dias) || 21)));
+  const padrao = RETORNOS_PADRAO.includes(dias);
+  const mapa = Object.assign({}, retornosPersonalizados());
+  if (padrao) delete mapa[clienteId]; else mapa[clienteId] = dias;
+  const mensagens = Object.assign({}, (state.config && state.config.mensagens) || {},
+    { retornos_personalizados: mapa });
+  const updated = await api("configuracoes?designer_id=eq." + q(state.user.id),
+    { method: "PATCH", body: { mensagens } });
+  if (updated[0]) state.config = updated[0];
+  else if (state.config) state.config.mensagens = mensagens;
+  await api("clientes?id=eq." + q(clienteId), {
+    method: "PATCH",
+    body: { retorno_intervalo_dias: padrao ? dias : 21 },
+  });
+  const cl = clienteById(clienteId);
+  if (cl) cl.retorno_intervalo_dias = dias;
+  return dias;
+}
+
 /* ---------- ações do atendimento ---------- */
 function bindApptActions() {
   document.querySelectorAll("[data-iniciar]").forEach((b) => {
@@ -1645,9 +1714,24 @@ function bindApptActions() {
   document.querySelectorAll("[data-status]").forEach((b) => {
     b.onclick = () => {
       const [id, status] = b.dataset.status.split(":");
+      const alvo = state.agendamentos.find((a) => a.id === id);
+      let aviso = status === "desmarcou"
+        ? "Marcado como desmarcou. Veja a sugestão de encaixe." : "Marcado como falta.";
       act(async () => {
         await api("agendamentos?id=eq." + q(id), { method: "PATCH", body: { status } });
-      }, status === "desmarcou" ? "Marcado como desmarcou. Veja a sugestão de encaixe." : "Marcado como falta.");
+        if (status === "desmarcou" && alvo) {
+          /* Horário liberado pela desmarcação entra sozinho no link
+             de agendamento (sem nome de ninguém); a designer pode
+             remover depois em Mais → Link de agendamento. */
+          try {
+            if (await liberarHorarioDesmarcado(alvo))
+              aviso = "Desmarcado. Esse horário já ficou livre no seu link de agendamento.";
+          } catch (e) {
+            aviso = "Desmarcado, mas não consegui liberar o horário no link. " +
+              "Libere em Mais → Link de agendamento.";
+          }
+        }
+      }, null).then(() => toast(aviso));
     };
   });
   document.querySelectorAll("[data-remarcar]").forEach((b) => {
@@ -1772,6 +1856,7 @@ async function finishAppt(id, direct) {
 function openReturnFlow(appt, cliente, atendimentoId) {
   if (!cliente) { render(); return; }
   let interval = cliente.retorno_intervalo_dias || 21;
+  let customMode = !RETORNOS_PADRAO.includes(interval);
   let chosenDay = addDays(startOfDay(new Date()), interval);
   let chosenTime = null;
   const dur = durationOf(cliente);
@@ -1787,7 +1872,17 @@ function openReturnFlow(appt, cliente, atendimentoId) {
       "Ela sai daqui com a manutenção já marcada.</p>" +
       '<div class="pills">' +
       pill(14, "", "") + pill(21, "Recomendado", "rec") +
-      pill(28, "Recomendado", "rec") + pill(35, "Não recomendado", "nrec") + "</div>" +
+      pill(28, "Recomendado", "rec") + pill(35, "Não recomendado", "nrec") +
+      '<button class="pill ' + (customMode ? "on" : "") + '" id="ret-custom-pill">' +
+      'Personalizado<small>você escolhe os dias</small></button></div>' +
+      (customMode
+        ? '<div class="grid2"><div><label class="f">Retorno a cada quantos dias?</label>' +
+          '<input class="f" type="number" id="ret-custom-dias" min="1" max="365" ' +
+          'inputmode="numeric" placeholder="Ex.: 18" value="' +
+          (RETORNOS_PADRAO.includes(interval) ? "" : interval) + '"></div>' +
+          '<div><label class="f">&nbsp;</label>' +
+          '<button class="btn btn-soft" id="ret-custom-ok">Usar esses dias</button></div></div>'
+        : "") +
       '<label class="f">Data do retorno</label>' +
       '<input class="f" type="date" id="ret-date" value="' +
       chosenDay.getFullYear() + "-" + pad(chosenDay.getMonth() + 1) + "-" + pad(chosenDay.getDate()) + '">' +
@@ -1804,10 +1899,23 @@ function openReturnFlow(appt, cliente, atendimentoId) {
     document.querySelectorAll("[data-interval]").forEach((b) => {
       b.onclick = () => {
         interval = Number(b.dataset.interval);
+        customMode = false;
         chosenDay = addDays(startOfDay(new Date()), interval);
         chosenTime = null; draw();
       };
     });
+    $("#ret-custom-pill").onclick = () => { customMode = true; draw();
+      const inp = $("#ret-custom-dias"); if (inp) inp.focus(); };
+    const customOk = $("#ret-custom-ok");
+    if (customOk) customOk.onclick = () => {
+      const dias = Math.round(Number($("#ret-custom-dias").value));
+      if (!(dias >= 1 && dias <= 365)) {
+        toast("Escolha de 1 a 365 dias para o retorno personalizado."); return;
+      }
+      interval = dias;
+      chosenDay = addDays(startOfDay(new Date()), interval);
+      chosenTime = null; draw();
+    };
     $("#ret-date").onchange = (e) => {
       const [y, m, d] = e.target.value.split("-").map(Number);
       if (y) { chosenDay = new Date(y, m - 1, d); chosenTime = null; draw(); }
@@ -1829,17 +1937,15 @@ function openReturnFlow(appt, cliente, atendimentoId) {
           valor: appt.valor || 0, status: "confirmado",
         },
       });
-      await api("clientes?id=eq." + q(cliente.id), {
-        method: "PATCH", body: { retorno_intervalo_dias: interval },
-      });
+      await salvarRetornoCliente(cliente.id, interval);
       if (atendimentoId) {
-        await api("atendimentos?id=eq." + q(atendimentoId), {
-          method: "PATCH",
-          body: {
-            retorno_intervalo_dias: interval,
-            proximo_retorno_em: chosenTime.toISOString().slice(0, 10),
-          },
-        });
+        /* A coluna do atendimento também só aceita 14/21/28/35:
+           no personalizado ela fica de fora, sem travar a aprovação. */
+        const bodyAt = { proximo_retorno_em: chosenTime.toISOString().slice(0, 10) };
+        if (RETORNOS_PADRAO.includes(interval))
+          bodyAt.retorno_intervalo_dias = interval;
+        await api("atendimentos?id=eq." + q(atendimentoId),
+          { method: "PATCH", body: bodyAt });
       }
       closeModal();
       await loadAll();
@@ -2598,7 +2704,17 @@ function openClientForm(cliente) {
     [14, 21, 28, 35].map((d) =>
       '<option value="' + d + '"' + ((c.retorno_intervalo_dias || 21) === d ? " selected" : "") + ">" +
       d + " dias" + (d === 21 || d === 28 ? " (recomendado)" : d === 35 ? " (não recomendado)" : "") +
-      "</option>").join("") + "</select>" +
+      "</option>").join("") +
+    '<option value="personalizado"' +
+    (RETORNOS_PADRAO.includes(c.retorno_intervalo_dias || 21) ? "" : " selected") +
+    ">Personalizado (você escolhe os dias)</option></select>" +
+    '<div id="cf-retorno-custom"' +
+    (RETORNOS_PADRAO.includes(c.retorno_intervalo_dias || 21) ? " hidden" : "") +
+    '><label class="f">Retorno a cada quantos dias?</label>' +
+    '<input class="f" type="number" id="cf-retorno-dias" min="1" max="365" ' +
+    'inputmode="numeric" placeholder="Ex.: 18" value="' +
+    (RETORNOS_PADRAO.includes(c.retorno_intervalo_dias || 21)
+      ? "" : (c.retorno_intervalo_dias || "")) + '"></div>' +
     '<label class="f">Veio por indicação de</label><select class="f" id="cf-indicada">' +
     '<option value="">Ninguém</option>' +
     others.map((o) => '<option value="' + o.id + '"' + (c.indicada_por === o.id ? " selected" : "") +
@@ -2607,9 +2723,20 @@ function openClientForm(cliente) {
     '<div class="row"><button class="btn btn-primary" id="cf-save">' +
     (cliente ? "Salvar ficha" : "Cadastrar cliente") + "</button></div>"
   );
+  $("#cf-retorno").onchange = () => {
+    const custom = $("#cf-retorno").value === "personalizado";
+    $("#cf-retorno-custom").hidden = !custom;
+    if (custom) $("#cf-retorno-dias").focus();
+  };
   $("#cf-save").onclick = () => act(async () => {
     const nome = $("#cf-nome").value.trim();
     if (!nome) throw new Error("Informe o nome da cliente.");
+    const retornoSel = $("#cf-retorno").value;
+    const retornoDias = retornoSel === "personalizado"
+      ? Math.round(Number($("#cf-retorno-dias").value))
+      : Number(retornoSel);
+    if (!(retornoDias >= 1 && retornoDias <= 365))
+      throw new Error("Escolha de 1 a 365 dias para o retorno personalizado.");
     const dia = Number($("#cf-aniv-dia").value) || null;
     const mes = Number($("#cf-aniv-mes").value) || null;
     if ((dia === null) !== (mes === null)) throw new Error("Aniversário precisa de dia e mês.");
@@ -2621,12 +2748,17 @@ function openClientForm(cliente) {
       tecnica_padrao: $("#cf-tecnica").value.trim() || null,
       produto_padrao: $("#cf-produto").value.trim() || null,
       cor_formato_preferido: $("#cf-cor").value.trim() || null,
-      retorno_intervalo_dias: Number($("#cf-retorno").value),
+      retorno_intervalo_dias: RETORNOS_PADRAO.includes(retornoDias) ? retornoDias : 21,
       indicada_por: $("#cf-indicada").value || null,
       observacoes: $("#cf-obs").value.trim() || null,
     };
+    let clienteId = cliente && cliente.id;
     if (cliente) await api("clientes?id=eq." + q(cliente.id), { method: "PATCH", body });
-    else await api("clientes", { method: "POST", body });
+    else {
+      const created = await api("clientes", { method: "POST", body });
+      clienteId = created[0] && created[0].id;
+    }
+    if (clienteId) await salvarRetornoCliente(clienteId, retornoDias);
     closeModal();
   }, cliente ? "Ficha salva." : "Cliente cadastrada.");
 }
@@ -2871,32 +3003,117 @@ function bindResumo() {}
    usa todo dia primeiro, conta/plano/sobre no fim. */
 const ORDEM_MAIS = ["Link de agendamento", "Atalhos", "Preços",
   "Calculadora de preço", "Seus ajustes", "Importar do Google Agenda",
-  "Meu plano", "Suporte e sugestões", "Sua conta", "Sobre o programa"];
-function accordionMais(html) {
-  const parts = html.split('<h2 class="sec">');
-  if (parts.length < 2) return html;
-  const secoes = parts.slice(1).map((part, idx) => {
-    const end = part.indexOf("</h2>");
-    return { title: part.slice(0, end), body: part.slice(end + 5), idx };
-  }).sort((a, b) => {
-    const pa = ORDEM_MAIS.indexOf(a.title), pb = ORDEM_MAIS.indexOf(b.title);
-    return (pa < 0 ? ORDEM_MAIS.length : pa) - (pb < 0 ? ORDEM_MAIS.length : pb) ||
-      a.idx - b.idx;
-  });
-  let out = parts[0];
-  for (const { title, body } of secoes) {
-    const open = state.openSections && state.openSections.has(title) ? " open" : "";
-    const pedidos = title === "Link de agendamento" ? pendingPedidos().length : 0;
-    const badge = pedidos
-      ? ' <span class="acc-badge" aria-label="' + pedidos +
-        ' pedidos do link aguardando">' + pedidos + "</span>" : "";
-    out += '<details class="acc" data-acc="' + esc(title) + '"' + open +
-      '><summary><span>' + title + badge + '</span><span class="acc-chev">›</span></summary>' +
-      '<div class="acc-body">' + body + "</div></details>";
-  }
-  return out;
+  "Como usar", "Meu plano", "Suporte e sugestões", "Sua conta",
+  "Sobre o programa"];
+/* Vídeo da Ingrid usando o programa e explicando cada botão.
+   Quando o vídeo existir, é só colar o endereço aqui. */
+const VIDEO_COMO_USAR_URL = "";
+function comoUsarHtml() {
+  const sub = (titulo, corpo) =>
+    '<details class="acc acc-sub"><summary><span>' + titulo +
+    '</span><span class="acc-chev">›</span></summary>' +
+    '<div class="acc-body"><div class="guia">' + corpo + "</div></div></details>";
+  const video = VIDEO_COMO_USAR_URL
+    ? '<div class="row"><a class="btn btn-primary" href="' + esc(VIDEO_COMO_USAR_URL) +
+      '" target="_blank" rel="noopener">▶ Assista ao vídeo</a></div>' +
+      '<p class="small">A Ingrid usando o programa e explicando cada botão.</p>'
+    : '<div class="row"><button class="btn btn-soft" disabled>' +
+      "▶ Assista ao vídeo — em breve</button></div>" +
+      '<p class="small">Vídeo em breve: a Ingrid usando o programa e ' +
+      "explicando cada botão. Enquanto isso, o passo a passo aqui embaixo " +
+      "mostra tudo.</p>";
+  return '<h2 class="sec">Como usar</h2>' +
+    '<div class="card"><p class="small">Um passo a passo rapidinho para ' +
+    "usar o programa no dia a dia. Toque em cada assunto para abrir.</p>" +
+    video +
+    sub("Para que serve cada aba",
+      "<p><b>Hoje</b> — o seu dia de um olhar só: quem você atende hoje, " +
+      "quem precisa confirmar para amanhã e quais clientes sumiram e dá " +
+      "para chamar de volta.</p>" +
+      "<p><b>Agenda</b> — seus horários no mês, na semana e no dia. Toque " +
+      "num horário livre para agendar e toque num atendimento para " +
+      "remarcar, desmarcar ou ver os detalhes.</p>" +
+      "<p><b>Clientes</b> — a ficha de cada cliente: WhatsApp, alergia, " +
+      "técnica, cor e formato preferidos, prazo de retorno e histórico. " +
+      "Use a busca para achar pelo nome.</p>" +
+      "<p><b>Mais</b> — o resto do programa: link de agendamento, preços, " +
+      "calculadora, seus ajustes de horário, importar do Google Agenda, " +
+      "suporte e sua conta.</p>") +
+    sub("Agendar uma cliente",
+      "<p>1. Toque no botão <b>+</b> (ou num horário livre da Agenda).</p>" +
+      "<p>2. Busque a cliente pelo nome e toque nela. Se for nova, " +
+      "cadastre na hora.</p>" +
+      "<p>3. Escolha o serviço, o dia e um horário livre. O valor e a " +
+      "duração vêm da sua tabela de preços.</p>" +
+      "<p>Se você marcar fora do seu expediente, o programa avisa e " +
+      "pergunta se quer continuar assim mesmo — você não precisa mudar " +
+      "seus ajustes. Horário que bate com outra cliente ele não deixa, " +
+      "para ninguém ficar esperando.</p>") +
+    sub("Iniciar, finalizar e marcar o retorno",
+      "<p>1. A cliente chegou? Toque em <b>Iniciar</b>. O cronômetro " +
+      "começa e o programa aprende o tempo real de cada cliente.</p>" +
+      "<p>2. Terminou? Toque em <b>Finalizar</b>.</p>" +
+      "<p>3. Escolha o prazo do retorno com ela na sua frente: 14, 21, " +
+      "28, 35 dias ou <b>Personalizado</b>, com os dias que você achar " +
+      "melhor para aquela cliente.</p>" +
+      "<p>4. Toque num horário livre e em <b>Aprovar retorno</b>. Ela já " +
+      "sai daqui com a próxima manutenção marcada, e a mensagem pronta " +
+      "fica disponível para você enviar no WhatsApp. 🌸</p>") +
+    sub("Confirmar as clientes de amanhã",
+      "<p>Todo dia aparece um aviso no topo das abas <b>Hoje</b> e " +
+      "<b>Agenda</b> com quem vem amanhã.</p>" +
+      "<p>Toque em <b>Abrir WhatsApp</b>: a mensagem de confirmação já " +
+      "vai escrita e você pode editar antes de enviar. 💅🌸</p>" +
+      "<p>Depois de enviar, toque em <b>Já enviei</b> para o aviso sair " +
+      "da tela. Se a cliente ainda não tem WhatsApp cadastrado, você " +
+      "cadastra ali mesmo.</p>") +
+    sub("Chamar cliente sumida de volta",
+      "<p>Quem passou do prazo de retorno aparece na aba <b>Hoje</b> " +
+      "como cliente sumida, com a mensagem pronta para chamar de volta " +
+      "no WhatsApp. 💅</p>" +
+      "<p>Enviou? Toque em <b>Já enviei — registrar</b>: ela sai da " +
+      "lista por 30 dias, para você não chamar a mesma pessoa toda hora.</p>") +
+    sub("Link de agendamento para a cliente",
+      "<p>Em <b>Mais → Link de agendamento</b>, libere só os períodos " +
+      "que você quiser oferecer, por exemplo sexta de manhã.</p>" +
+      "<p>Depois gere um <b>link de uso único</b> e mande para a cliente " +
+      "no WhatsApp. Ele vale por 24 horas e fecha depois que ela envia " +
+      "o pedido.</p>" +
+      "<p>Para ela, o resto da sua agenda aparece como <b>Ocupado</b>, " +
+      "mesmo estando vazio, e nenhum nome de outra cliente aparece. O " +
+      "pedido cai aqui para você <b>aprovar</b> antes de entrar na agenda.</p>" +
+      "<p>Se alguém desmarcar, aquele horário fica livre no link " +
+      "sozinho. Se não quiser oferecer, é só remover o período em " +
+      "<b>Liberar horários</b>.</p>") +
+    sub("Preços e calculadora de preço",
+      "<p>Em <b>Mais → Preços</b> fica sua tabela de serviços, com " +
+      "preço e duração de cada um.</p>" +
+      "<p>Na <b>Calculadora de preço</b>, cadastre seus materiais em " +
+      "<b>Meus materiais</b> (gel, lixa, motor, cabine...), com quanto " +
+      "pagou e quantas clientes cada um rende. Ela soma o custo de cada " +
+      "atendimento e mostra quanto cada serviço rende por hora de " +
+      "verdade, para você saber se está cobrando certo.</p>") +
+    sub("Trazer sua agenda do Google Agenda",
+      "<p>Se suas clientes já estão na Google Agenda, você traz tudo de " +
+      "uma vez, sem recadastrar uma por uma:</p>" +
+      "<p>1. No computador, abra a <b>Google Agenda</b>.</p>" +
+      "<p>2. Clique na engrenagem <b>Configurações</b>.</p>" +
+      "<p>3. No menu, clique em <b>Importar e exportar</b>.</p>" +
+      "<p>4. Em <b>Exportar</b>, clique no botão e baixe o arquivo " +
+      "<b>.zip</b>.</p>" +
+      "<p>5. Abra o .zip e guarde o arquivo <b>.ics</b> do calendário " +
+      "dos seus atendimentos.</p>" +
+      "<p>6. Aqui no programa, vá em <b>Mais → Importar do Google " +
+      "Agenda</b> e escolha esse arquivo .ics.</p>" +
+      "<p>7. Confira a prévia e desmarque o que não for cliente " +
+      "(consulta, curso, compromisso pessoal) antes de importar.</p>" +
+      "<p><b>Nada é apagado nem alterado na sua Google Agenda</b>: a " +
+      "importação só lê o arquivo e copia para cá. Como é uma cópia " +
+      "única, atendimento novo que você criar depois no Google não " +
+      "aparece aqui sozinho — o ideal é passar a agendar direto no " +
+      "programa.</p>") +
+    "</div>";
 }
-
 /* Sobre o programa: explicação clara do que ele faz no dia a dia,
    em blocos curtos para ler no celular. Só o que já existe hoje;
    promessa é tempo e vida facilitada, sem falar em "recuperado". */
@@ -2913,7 +3130,7 @@ function sobreHtml() {
       "no horário novo, e o programa não deixa uma cliente bater na outra.") +
     bloco("Retorno marcado na hora",
       "Ao finalizar o atendimento, você já marca o retorno dela, em 14, 21, " +
-      "28 ou 35 dias, na frente da cliente. E o programa aprende quanto " +
+      "28, 35 dias ou personalizado, na frente da cliente. E o programa aprende quanto " +
       "tempo você leva com cada uma, para a agenda ficar realista.") +
     bloco("Confirmação de amanhã sem esforço",
       "Todo dia ele mostra quem vem amanhã, com a mensagem de confirmação " +
@@ -2940,6 +3157,29 @@ function sobreHtml() {
     "<li><b>Suporte dentro do programa.</b> Dúvida ou sugestão, é só usar " +
     "“Suporte e sugestões” aqui na aba Mais.</li>" +
     "</ul></div></div>";
+}function accordionMais(html) {
+  const parts = html.split('<h2 class="sec">');
+  if (parts.length < 2) return html;
+  const secoes = parts.slice(1).map((part, idx) => {
+    const end = part.indexOf("</h2>");
+    return { title: part.slice(0, end), body: part.slice(end + 5), idx };
+  }).sort((a, b) => {
+    const pa = ORDEM_MAIS.indexOf(a.title), pb = ORDEM_MAIS.indexOf(b.title);
+    return (pa < 0 ? ORDEM_MAIS.length : pa) - (pb < 0 ? ORDEM_MAIS.length : pb) ||
+      a.idx - b.idx;
+  });
+  let out = parts[0];
+  for (const { title, body } of secoes) {
+    const open = state.openSections && state.openSections.has(title) ? " open" : "";
+    const pedidos = title === "Link de agendamento" ? pendingPedidos().length : 0;
+    const badge = pedidos
+      ? ' <span class="acc-badge" aria-label="' + pedidos +
+        ' pedidos do link aguardando">' + pedidos + "</span>" : "";
+    out += '<details class="acc" data-acc="' + esc(title) + '"' + open +
+      '><summary><span>' + title + badge + '</span><span class="acc-chev">›</span></summary>' +
+      '<div class="acc-body">' + body + "</div></details>";
+  }
+  return out;
 }
 
 function maisHtml() {
@@ -3040,6 +3280,7 @@ function maisHtml() {
     "Traga tudo de uma vez pelo arquivo <b>.ics</b>, sem recadastrar uma por uma. " +
     "A importação só lê o arquivo: <b>nada é apagado nem alterado na sua Google Agenda</b>.</p>" +
     '<div class="row"><button class="btn btn-primary" id="import-ics">Importar agenda do Google (.ics)</button></div></div>' +
+    comoUsarHtml() +
     '<h2 class="sec">Suporte e sugestões</h2>' +
     '<div class="card"><p class="small">Achou um problema, tem uma dúvida ou uma ideia ' +
     "para melhorar o programa? Conte aqui, que a gente lê e responde pelo andamento.</p>" +
@@ -3109,10 +3350,17 @@ function openPrices() {
 
 function bindMais() {
   if (!state.openSections) state.openSections = new Set();
+  /* Acordeão exclusivo: abrir uma seção fecha as outras do mesmo
+     nível (vale para as seções da Mais e para os assuntos do
+     Como usar), para não virar rolagem infinita. */
   document.querySelectorAll("details.acc").forEach((d) => {
     d.ontoggle = () => {
-      if (d.open) state.openSections.add(d.dataset.acc);
-      else state.openSections.delete(d.dataset.acc);
+      if (d.open) {
+        document.querySelectorAll("details.acc").forEach((o) => {
+          if (o !== d && o.parentElement === d.parentElement) o.open = false;
+        });
+        if (d.dataset.acc) state.openSections.add(d.dataset.acc);
+      } else if (d.dataset.acc) state.openSections.delete(d.dataset.acc);
     };
   });
 
@@ -3441,7 +3689,9 @@ function linkHtml() {
   return head + '<div class="card">' +
     '<p class="small">Gere um link de uso único para a cliente. Ela só ' +
     "enxerga livre o que você liberar; o resto aparece <b>Ocupado</b>. " +
-    "O pedido cai aqui para você aprovar.</p>" +
+    "O pedido cai aqui para você aprovar. Se alguém desmarcar, aquele " +
+    "horário fica livre no link sozinho — remova abaixo se não quiser " +
+    "oferecer.</p>" +
     convitesHtml() +
     "<h3 class=\"sec2\">Liberar horários</h3>" +
     '<label class="f" for="lib-data">Dia</label>' +
@@ -3529,6 +3779,29 @@ async function ensureClienteDoPedido(p) {
     body: { designer_id: state.user.id, nome: p.nome, whatsapp: p.whatsapp },
   });
   return created[0];
+}
+/* Ao desmarcar um atendimento futuro, o período dele vira horário
+   liberado no link público. Não libera passado, não duplica período
+   já liberado que cubra o horário, e conflito com outra cliente
+   continua bloqueando no servidor (publico_pedir). */
+function periodoLiberadoCobre(inicio, fim) {
+  return (state.link.liberados || []).some((l) => !l.deleted_at &&
+    new Date(l.inicio) <= inicio && new Date(l.fim) >= fim);
+}
+async function liberarHorarioDesmarcado(appt) {
+  if (!state.link.ready || !appt) return false;
+  const agora = new Date();
+  let inicio = new Date(appt.inicio);
+  const fim = new Date(appt.fim);
+  if (!(fim > agora)) return false;
+  if (inicio < agora) inicio = agora;
+  if (periodoLiberadoCobre(inicio, fim)) return false;
+  await api("horarios_liberados", {
+    method: "POST",
+    body: { designer_id: state.user.id,
+      inicio: inicio.toISOString(), fim: fim.toISOString() },
+  });
+  return true;
 }
 function bindLink() {
   if (!state.link.ready) return;

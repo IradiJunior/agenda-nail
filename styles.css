@@ -309,16 +309,6 @@ details.acc summary::-webkit-details-marker{display:none}
 details.acc[open] .acc-chev{transform:rotate(90deg)}
 .acc-body{padding:0 14px 14px}
 .acc-body .card{box-shadow:none}
-/* Sobre o programa: blocos curtos, escaneáveis no celular */
-.about-lead{font-size:15px;line-height:1.55;margin-bottom:6px}
-.about-item{padding:12px 0;border-bottom:1px dashed var(--line)}
-.about-item h3{font-size:15.5px;font-weight:800;color:var(--salmon-dark);margin-bottom:3px}
-.about-item p{font-size:14.5px;line-height:1.55}
-.about-trust{padding-top:14px}
-.about-trust h3{font-size:15.5px;font-weight:800;margin-bottom:8px}
-.about-trust ul{list-style:none}
-.about-trust li{position:relative;font-size:14.5px;line-height:1.55;padding:5px 0 5px 26px}
-.about-trust li::before{content:"✓";position:absolute;left:2px;top:5px;color:var(--ok);font-weight:800}
 .sec2{font-size:17px;font-weight:800;margin:16px 2px 10px}
 
 /* ---------- link público de agendamento ---------- */
@@ -360,3 +350,25 @@ details.acc[open] .acc-chev{transform:rotate(90deg)}
 .mat-row{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;margin-bottom:10px}
 .mat-row .grid2{align-items:end}
 .mat-del-cell{display:flex;align-items:flex-end;justify-content:flex-end;padding-bottom:10px}
+
+/* Sobre o programa + Como usar + materiais recolhíveis (pacote 23h) */
+details.acc-sub{margin:10px 0;box-shadow:none}
+details.acc-sub summary{font-size:15px;padding:14px 16px}
+.guia p{font-size:14px;line-height:1.55;margin:8px 0}
+.guia p:first-child{margin-top:2px}
+.mat-card{padding-top:0}
+.mat-head{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:14px 0;min-height:52px}
+.mat-head-nome{flex:1;min-width:0;font-weight:700;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mat-head-custo{flex:none;font-size:13px;font-weight:700;color:var(--salmon-dark);text-align:right}
+.mat-card.open .mat-head .acc-chev{transform:rotate(90deg)}
+.mat-body{padding-bottom:2px}
+/* Sobre o programa: blocos curtos, escaneáveis no celular */
+.about-lead{font-size:15px;line-height:1.55;margin-bottom:6px}
+.about-item{padding:12px 0;border-bottom:1px dashed var(--line)}
+.about-item h3{font-size:15.5px;font-weight:800;color:var(--salmon-dark);margin-bottom:3px}
+.about-item p{font-size:14.5px;line-height:1.55}
+.about-trust{padding-top:14px}
+.about-trust h3{font-size:15.5px;font-weight:800;margin-bottom:8px}
+.about-trust ul{list-style:none}
+.about-trust li{position:relative;font-size:14.5px;line-height:1.55;padding:5px 0 5px 26px}
+.about-trust li::before{content:"✓";position:absolute;left:2px;top:5px;color:var(--ok);font-weight:800}
