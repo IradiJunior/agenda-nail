@@ -580,16 +580,22 @@ function fmtQuandoTroca(d, comArtigo) {
   return artigo + dia + ", dia " + x.getDate() + ", às " + fmtHoraTroca(x);
 }
 function msgTroca(cliente, alvo, opcoes) {
-  // Texto carinhoso do Junior + opções uma embaixo da outra:
-  // no máximo 3 opções, as mais próximas do horário original,
-  // exibidas em ordem cronológica.
-  const tres = (opcoes || []).slice(0, 3).sort((a, b) => a - b);
-  return "Oi, " + firstName(cliente.nome) + "! 💖\n" +
+  // Texto carinhoso + opções uma embaixo da outra: no máximo 2,
+  // exibidas em ordem cronológica. Se a sugestão é para depois do
+  // horário original (atraso sugerido, regra de 28/12/2026), a
+  // pergunta é de troca, nunca "adiantar".
+  const duas = (opcoes || []).slice(0, 2).sort((a, b) => a - b);
+  const original = new Date(alvo.inicio).getTime();
+  const posterior = duas.some((d) => new Date(d).getTime() > original);
+  return "Oi, " + firstName(cliente.nome) + "! 💅\n" +
     "Surgiu uma cliente que precisa muito do seu horário " +
     fmtQuandoTroca(alvo.inicio, true) + ".\n" +
-    "Você conseguiria adiantar para algum destes horários?\n" +
-    tres.map((d) => "• " + fmtQuandoTroca(d)).join("\n") + "\n\n" +
-    "Se nenhum funcionar pra você, tudo bem — mantemos seu horário normalmente. 🌷";
+    (posterior
+      ? "Você conseguiria trocar para algum destes horários?\n"
+      : "Você conseguiria adiantar para algum destes horários?\n") +
+    duas.map((d) => "• " + fmtQuandoTroca(d)).join("\n") + "\n\n" +
+    "Se nenhum funcionar pra você, tudo bem — seu horário continua seu, " +
+    "mantemos ele normalmente. 🌸";
 }
 
 /* ---------------- modal / toast de ação ---------------- */
@@ -3084,7 +3090,13 @@ function comoUsarHtml() {
       "pedido cai aqui para você <b>aprovar</b> antes de entrar na agenda.</p>" +
       "<p>Se alguém desmarcar, aquele horário fica livre no link " +
       "sozinho. Se não quiser oferecer, é só remover o período em " +
-      "<b>Liberar horários</b>.</p>") +
+      "<b>Liberar horários</b>.</p>" +
+      "<p>Se uma cliente pedir um horário ocupado, o pedido de " +
+      "<b>troca</b> cai aqui para você aprovar. O programa sugere " +
+      "primeiro horários para <b>adiantar</b> a cliente daquele " +
+      "horário; se não houver vaga, sugere a <b>próxima vaga</b> " +
+      "disponível em até 14 dias. É só sugestão: ela pode recusar " +
+      "e o horário continua dela.</p>") +
     sub("Preços e calculadora de preço",
       "<p>Em <b>Mais → Preços</b> fica sua tabela de serviços, com " +
       "preço e duração de cada um.</p>" +
@@ -3566,9 +3578,14 @@ function slotLiberadoValido(inicio, durMin, ignoreApptId) {
 function trocaSlotValido(alvo, inicio) {
   if (!alvo || !inicio) return false;
   const t = new Date(inicio).getTime();
-  if (t === new Date(alvo.inicio).getTime()) return false;
-  // Nunca depois do dia original dela (só adianta).
-  if (t >= addDays(startOfDay(new Date(alvo.inicio)), 1).getTime()) return false;
+  const original = new Date(alvo.inicio).getTime();
+  if (t === original) return false;
+  // Regra de 28/12/2026 (Ingrid/Junior): adiantar é o preferido,
+  // mas sem vaga anterior a próxima vaga depois também pode ser
+  // sugerida, até 14 dias depois do horário original — cliente
+  // às vezes atrasa a manutenção até umas duas semanas. É só
+  // sugestão: ela pode recusar e o horário continua dela.
+  if (t > original + 14 * 24 * 60 * 60000) return false;
   const durMin = Math.round((new Date(alvo.fim) - new Date(alvo.inicio)) / 60000);
   return slotLiberadoValido(inicio, durMin, alvo.id);
 }
@@ -3589,10 +3606,11 @@ function liberatedFreeStarts(durMin, ignoreApptId) {
   });
   return out.sort((a, b) => a - b);
 }
-/* Regra dura da troca: a cliente já agendada só ADIANTA. Opções
-   apenas em períodos liberados até o dia dela (antes ou no mesmo
-   dia), nunca depois — ela não pode ficar sem manutenção nem
-   atrasar. Ordenadas da mais perto do horário original. */
+/* Regra da troca (28/12/2026): preferencialmente ADIANTAR
+   (período liberado antes ou no mesmo dia dela). Sem vaga para
+   adiantar, oferece a próxima vaga disponível depois, até 14
+   dias após o horário original, como sugestão que ela pode
+   recusar. Ver trocaOpcoes. */
 /* Segunda perna da troca: quem pediu entra no horário da cliente
    atual, mas com a duração do SERVIÇO QUE ELA PEDIU (inicio_desejado
    até fim_desejado). Se esse serviço é mais longo que o horário e
@@ -3622,9 +3640,22 @@ function trocaOpcoes(alvo) {
   if (!alvo) return [];
   const durAlvo = Math.round((new Date(alvo.fim) - new Date(alvo.inicio)) / 60000);
   const original = new Date(alvo.inicio).getTime();
-  return liberatedFreeStarts(durAlvo, alvo.id)
-    .filter((d) => trocaSlotValido(alvo, d))
+  const fimDoDiaDela = addDays(startOfDay(new Date(alvo.inicio)), 1).getTime();
+  const validas = liberatedFreeStarts(durAlvo, alvo.id)
+    .filter((d) => trocaSlotValido(alvo, d));
+  // Preferência: adiantar (antes ou no mesmo dia), da mais perto
+  // do horário original. Só sem nenhuma dessas é que entra a
+  // próxima vaga depois, da mais cedo para a mais tarde.
+  const adiantadas = validas.filter((d) => d.getTime() < fimDoDiaDela)
     .sort((a, b) => Math.abs(a - original) - Math.abs(b - original));
+  if (adiantadas.length) return adiantadas;
+  return validas.filter((d) => d.getTime() >= fimDoDiaDela)
+    .sort((a, b) => a - b);
+}
+function trocaEhPosterior(alvo, opcoes) {
+  if (!alvo || !opcoes || !opcoes.length) return false;
+  const fimDoDiaDela = addDays(startOfDay(new Date(alvo.inicio)), 1).getTime();
+  return opcoes[0].getTime() >= fimDoDiaDela;
 }
 function pedidoQuando(p) {
   return fmtDate(p.inicio_desejado) + " às " + fmtTime(p.inicio_desejado);
@@ -3719,7 +3750,9 @@ function linkHtml() {
             ? state.agendamentos.find((a) => a.id === p.agendamento_alvo_id) : null;
           const dona = alvo && clienteById(alvo.cliente_id);
           const naoCabe = p.tipo === "troca" && alvo ? trocaNaoCabeMsg(p, alvo) : "";
-          const semAdiantar = p.tipo === "troca" && alvo && !trocaOpcoes(alvo).length;
+          const opcoesTroca = p.tipo === "troca" && alvo ? trocaOpcoes(alvo) : [];
+          const semAdiantar = p.tipo === "troca" && alvo && !opcoesTroca.length;
+          const posteriorTroca = trocaEhPosterior(alvo, opcoesTroca);
           const alvoHtml = p.tipo === "troca"
             ? '<p class="small">Horário de <b>' +
               esc(dona ? dona.nome : "outra cliente") + "</b>" +
@@ -3728,9 +3761,14 @@ function linkHtml() {
               (naoCabe
                 ? '<p class="small"><b>Não cabe nesse horário:</b> ' + esc(naoCabe) + "</p>"
                 : semAdiantar
-                ? '<p class="small"><b>Sem opção de adiantar:</b> não há período ' +
-                  "liberado antes do dia dela. Ela não pode atrasar, então a troca " +
-                  "só é possível se você liberar um período anterior ao dia dela.</p>"
+                ? '<p class="small"><b>Sem vaga para adiantar nem próxima vaga:</b> ' +
+                  "não há período liberado antes do dia dela nem nos 14 dias " +
+                  "seguintes. Libere um período para poder sugerir a troca.</p>"
+                : posteriorTroca
+                ? '<p class="small"><b>Sem vaga para adiantar; próxima vaga: ' +
+                  esc(fmtDate(opcoesTroca[0])) + " às " + esc(fmtTime(opcoesTroca[0])) +
+                  ".</b> É um atraso sugerido: ela pode recusar e o horário " +
+                  "original continua dela.</p>"
                 : "") : "";
           return '<div class="pedido-row"><b>' + esc(p.nome) + "</b> " +
           '<span class="chip ' + (p.tipo === "troca" ? "warn" : "salmon") + '">' +
@@ -3892,7 +3930,7 @@ function bindLink() {
           return;
         }
         if (!alvoTroca || !trocaOpcoes(alvoTroca).length) {
-          toast("Sem opção de adiantar: libere um período antes do dia dela primeiro.");
+          toast("Sem vaga para adiantar nem próxima vaga em até 14 dias: libere um período primeiro.");
           return;
         }
         act(async () => {
@@ -3927,8 +3965,8 @@ function bindLink() {
       if (trocaNaoCabeMsg(p, alvo)) { toast(trocaNaoCabeMsg(p, alvo)); return; }
       const opcoes = trocaOpcoes(alvo);
       if (!opcoes.length) {
-        toast("Sem opção de adiantar: libere um período antes do dia dela. " +
-          "Ela não pode atrasar para depois do dia marcado.");
+        toast("Sem vaga para adiantar nem próxima vaga em até 14 dias: " +
+          "libere um período para poder sugerir a troca.");
         return;
       }
       openMessage("Perguntar sobre a troca", dona, msgTroca(dona, alvo, opcoes));
@@ -3957,8 +3995,8 @@ async function abrirRegistrarTroca(pedidoId) {
   const opcoes = trocaOpcoes(alvo).slice(0, 12).sort((a, b) => a - b);
   if (!opcoes.length) {
     closeModal();
-    toast("Sem opção de adiantar: libere um período antes do dia dela. " +
-      "Ela não pode atrasar para depois do dia marcado.");
+    toast("Sem vaga para adiantar nem próxima vaga em até 14 dias: " +
+      "libere um período para poder sugerir a troca.");
     render();
     return;
   }
