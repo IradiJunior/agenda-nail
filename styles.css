@@ -9,7 +9,7 @@ html{-webkit-text-size-adjust:100%}
 body{
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   background:var(--bg); color:var(--ink); line-height:1.45;
-  max-width:560px; margin:0 auto; padding:0 16px 96px;
+  max-width:560px; margin:0 auto; padding:0 16px 176px;
   overflow-x:hidden;
 }
 button{font:inherit;cursor:pointer;border:none;background:none;color:inherit}
@@ -309,6 +309,16 @@ details.acc summary::-webkit-details-marker{display:none}
 details.acc[open] .acc-chev{transform:rotate(90deg)}
 .acc-body{padding:0 14px 14px}
 .acc-body .card{box-shadow:none}
+/* Sobre o programa: blocos curtos, escaneáveis no celular */
+.about-lead{font-size:15px;line-height:1.55;margin-bottom:6px}
+.about-item{padding:12px 0;border-bottom:1px dashed var(--line)}
+.about-item h3{font-size:15.5px;font-weight:800;color:var(--salmon-dark);margin-bottom:3px}
+.about-item p{font-size:14.5px;line-height:1.55}
+.about-trust{padding-top:14px}
+.about-trust h3{font-size:15.5px;font-weight:800;margin-bottom:8px}
+.about-trust ul{list-style:none}
+.about-trust li{position:relative;font-size:14.5px;line-height:1.55;padding:5px 0 5px 26px}
+.about-trust li::before{content:"✓";position:absolute;left:2px;top:5px;color:var(--ok);font-weight:800}
 .sec2{font-size:17px;font-weight:800;margin:16px 2px 10px}
 
 /* ---------- link público de agendamento ---------- */

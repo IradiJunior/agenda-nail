@@ -2897,6 +2897,51 @@ function accordionMais(html) {
   return out;
 }
 
+/* Sobre o programa: explicação clara do que ele faz no dia a dia,
+   em blocos curtos para ler no celular. Só o que já existe hoje;
+   promessa é tempo e vida facilitada, sem falar em "recuperado". */
+function sobreHtml() {
+  const bloco = (titulo, texto) =>
+    '<div class="about-item"><h3>' + titulo + "</h3><p>" + texto + "</p></div>";
+  return '<h2 class="sec">Sobre o programa</h2>' +
+    '<div class="card about">' +
+    '<p class="about-lead">Ele faz o trabalho de secretária que hoje toma ' +
+    "seu tempo: organizar a agenda, lembrar as clientes e não deixar horário " +
+    "bom ficar vazio. Você atende; ele cuida da organização.</p>" +
+    bloco("Sua agenda na tela",
+      "Mês, semana ou dia, do jeito que você preferir ver. Remarcar é tocar " +
+      "no horário novo, e o programa não deixa uma cliente bater na outra.") +
+    bloco("Retorno marcado na hora",
+      "Ao finalizar o atendimento, você já marca o retorno dela, em 14, 21, " +
+      "28 ou 35 dias, na frente da cliente. E o programa aprende quanto " +
+      "tempo você leva com cada uma, para a agenda ficar realista.") +
+    bloco("Confirmação de amanhã sem esforço",
+      "Todo dia ele mostra quem vem amanhã, com a mensagem de confirmação " +
+      "pronta para o WhatsApp. Você só toca e envia: o programa não manda " +
+      "nada sozinho.") +
+    bloco("Link de agendamento do seu jeito",
+      "Você libera os horários que quer oferecer, a cliente pede pelo link " +
+      "e você aprova antes de virar agendamento. Ela não vê o nome de " +
+      "nenhuma outra cliente.") +
+    bloco("Nenhuma cliente esquecida",
+      "Se uma cliente some, ele avisa e deixa a mensagem pronta para chamar " +
+      "de volta. Se alguém desmarca, ele sugere quem encaixa naquele horário.") +
+    bloco("Ficha de cada cliente",
+      "Técnica, alergia, cor e formato preferidos guardados, para você não " +
+      "precisar lembrar de cabeça nem perguntar tudo de novo no retorno.") +
+    bloco("Preço certo, sem chute",
+      "Sua tabela de preços, seus materiais e a calculadora mostram o custo " +
+      "de cada atendimento e quanto você ganha por hora de verdade, para " +
+      "cobrar certo.") +
+    '<div class="about-trust"><h3>Seus dados, suas regras</h3><ul>' +
+    "<li><b>Suas clientes são suas.</b> Exporte quando quiser.</li>" +
+    "<li><b>Sua Google Agenda intacta.</b> Nada é apagado nem alterado nela.</li>" +
+    "<li><b>Só você vê os seus dados.</b> Cada designer enxerga apenas os próprios.</li>" +
+    "<li><b>Suporte dentro do programa.</b> Dúvida ou sugestão, é só usar " +
+    "“Suporte e sugestões” aqui na aba Mais.</li>" +
+    "</ul></div></div>";
+}
+
 function maisHtml() {
   const plano = (state.designer && state.designer.plano) || "essencial";
   const cfg = state.config || {};
@@ -3006,15 +3051,7 @@ function maisHtml() {
     '<div class="row"><button class="btn btn-soft" id="load-examples2">Carregar clientes de exemplo</button></div>' +
     '<div class="row"><button class="btn btn-danger" id="delete-examples">Apagar clientes de exemplo</button></div>' +
     '<div class="row"><button class="btn btn-ghost" id="sign-out">Sair da conta</button></div></div>' +
-    '<h2 class="sec">Sobre o programa</h2>' +
-    '<div class="card"><p class="reason">Feito para a nail designer não perder cliente: ' +
-    "agenda visual, retorno marcado na frente da cliente, lembrete pronto para o WhatsApp " +
-    "e encaixe inteligente quando alguém desmarca.</p>" +
-    '<div class="kv"><span>Suas clientes</span><b>são suas, exporte quando quiser</b></div>' +
-    '<div class="kv"><span>Sua Google Agenda</span><b>nada é apagado nem alterado</b></div>' +
-    '<div class="kv"><span>Seus dados</span><b>só você enxerga os seus</b></div></div>' +
-    '<p class="small">Suas clientes são suas: exporte quando quiser. ' +
-    "Este programa nunca apaga nada da sua Google Agenda.</p>";
+    sobreHtml();
   return accordionMais(maisBody);
 }
 /* Preços em tela própria (modal espaçoso): um serviço por cartão,
